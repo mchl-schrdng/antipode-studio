@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#090a09">
+    <title>Antipode Studio</title>
+    <link rel="icon" href="./assets/mark.svg">
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./app.js"></script>
+    <script type="module" src="./shell.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand" aria-label="Antipode Studio">
+          <img src="./assets/mark.svg" alt="" width="38" height="38">
+          <span class="brand-name">antipode <span class="brand-slash">/</span> <span class="brand-studio">studio</span></span>
+        </div>
+        <div class="project-actions">
+          <select id="project-picker" aria-label="Ouvrir un projet local" title="Ouvrir un projet local">
+            <option>Projets locaux</option>
+          </select>
+          <button id="new-project" type="button" title="Créer un projet vide">Nouveau</button>
+          <button id="export" class="primary" type="button" title="Exporter le morceau en WAV">Exporter WAV</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="studio">
+      <div class="session-heading">
+        <div class="session-name">
+          <label class="caption" for="title">Session locale</label>
+          <input id="title" type="text" maxlength="100" value="Antipode Studio" autocomplete="off" spellcheck="false" title="Renommer le projet">
+        </div>
+        <div class="session-state">
+          <button id="agent-update" type="button" hidden>Charger la mise à jour</button>
+          <p id="status" class="status" role="status" aria-live="polite">Chargement du projet…</p>
+        </div>
+      </div>
+
+      <section class="arrangement panel" aria-label="Arrangement">
+        <div class="section-heading">
+          <div class="section-heading-left">
+            <h1>Arrangement</h1>
+            <div class="history-actions" role="group" aria-label="Historique">
+              <button id="undo" type="button" title="Annuler (⌘Z)" aria-label="Annuler la modification" disabled>↶</button>
+              <button id="redo" type="button" title="Rétablir (⇧⌘Z)" aria-label="Rétablir la modification" disabled>↷</button>
+            </div>
+          </div>
+          <div class="arrangement-tools">
+            <div class="view-controls" role="group" aria-label="Affichage des pistes">
+              <div class="segmented" role="group" aria-label="Hauteur des pistes">
+                <button id="density-compact" type="button" data-density="compact" aria-pressed="false" title="Pistes compactes (idéal avec beaucoup de pistes)">S</button>
+                <button id="density-normal" type="button" data-density="normal" aria-pressed="true" title="Taille standard des pistes">M</button>
+                <button id="density-large" type="button" data-density="large" aria-pressed="false" title="Pistes agrandies">L</button>
+              </div>
+              <button id="toggle-curves" type="button" aria-pressed="true" title="Afficher ou masquer les courbes d’automation dans la frise">Courbes</button>
+              <button id="solo-clear" type="button" class="solo-clear" hidden title="Désactiver tous les solos">Solo ×</button>
+            </div>
+            <div class="add-actions">
+              <button id="open-creator" class="creator-open" type="button" aria-haspopup="dialog" title="Créer une synthèse ou un riff Antipode"><span aria-hidden="true">✦</span> Nouveau son</button>
+              <button id="open-library" class="library-open" type="button" aria-haspopup="dialog"><span aria-hidden="true">＋</span> Bibliothèque</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="transport">
+          <div class="transport-actions" role="group" aria-label="Transport">
+            <button id="play" class="transport-play" type="button" aria-label="Lire" aria-pressed="false" title="Lire ou mettre en pause · Espace"><span class="play-label" aria-hidden="true">Lire</span><span class="pause-label" aria-hidden="true">Pause</span></button>
+            <button id="stop" type="button" title="Arrêter et revenir au début" aria-label="Arrêter"><span class="stop-icon" aria-hidden="true"></span></button>
+            <button id="loop" type="button" aria-pressed="false" title="Jouer l’arrangement en boucle"><span aria-hidden="true">↻</span> Boucle</button>
+          </div>
+          <output id="time" aria-label="Position de lecture" aria-live="off">01.01.000</output>
+          <div class="transport-right">
+            <div class="master-strip" role="group" aria-label="Équilibre et mastering">
+              <div id="master-meter" class="master-meter" data-state="idle" title="Équilibre spectral (Bas · Médium · Aigu) et marge avant saturation">
+                <div class="meter-bands" aria-hidden="true">
+                  <span class="meter-band"><i id="meter-low"></i></span>
+                  <span class="meter-band"><i id="meter-mid"></i></span>
+                  <span class="meter-band"><i id="meter-high"></i></span>
+                </div>
+                <div class="meter-headroom">
+                  <span class="meter-track" aria-hidden="true"><i id="meter-peak"></i></span>
+                  <output id="meter-db" aria-live="off">—</output>
+                </div>
+              </div>
+              <button id="master-toggle" type="button" aria-pressed="false" title="Activer le mastering net en direct (coupe-bas, mono grave, dégraissage)">Master</button>
+            </div>
+            <div class="timing">
+              <label class="timing-field" for="bpm"><input id="bpm" type="number" min="40" max="200" step="1" value="96" inputmode="numeric" title="Tempo du morceau en battements par minute"><span>BPM</span></label>
+              <label class="timing-field" for="bars"><input id="bars" type="number" min="1" max="256" step="0.25" value="8" inputmode="decimal" title="Durée du projet en mesures"><span>Mesures</span></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="timeline-scroll" tabindex="0" role="region" aria-label="Frise de l’arrangement">
+          <div id="timeline" data-density="normal" data-curves="shown">
+            <div class="ruler-label caption"><span>Pistes</span><button id="timeline-zoom" type="button" aria-pressed="true" hidden>Vue d’ensemble</button></div>
+            <div id="ruler" aria-label="Mesures"></div>
+            <div id="tracks"></div>
+            <div id="playhead" aria-hidden="true"></div>
+          </div>
+        </div>
+
+        <div id="curve-readout" role="tooltip" hidden></div>
+        <div class="clip-actions">
+          <span id="clip-selection">Aucun clip sélectionné</span>
+          <span id="track-count" class="track-count"></span>
+          <button id="repeat-clip" type="button" disabled>Répéter</button>
+          <button id="remove-clip" type="button" disabled>Retirer le clip</button>
+        </div>
+      </section>
+
+      <section id="inspector" class="inspector panel" aria-label="Réglages du son sélectionné">
+        <div class="inspector-preview">
+          <div class="inspector-header">
+            <div class="inspector-title">
+              <h2 id="selection" class="visually-hidden">Aucune piste</h2>
+              <label class="caption" for="track-name">Piste sélectionnée</label>
+              <input id="track-name" type="text" maxlength="100" autocomplete="off" aria-label="Nom de la piste" placeholder="Aucune piste" title="Renommer la piste">
+            </div>
+            <div class="inspector-toggles">
+              <div class="track-order-group" role="group" aria-label="Ordre de la piste">
+                <button id="track-move-up" type="button" title="Monter la piste (Alt+↑)" aria-label="Monter la piste">↑</button>
+                <button id="track-move-down" type="button" title="Descendre la piste (Alt+↓)" aria-label="Descendre la piste">↓</button>
+              </div>
+              <button id="audition-track" type="button" aria-pressed="false" aria-label="Écouter la piste" title="Écouter la piste">Écouter</button>
+            </div>
+          </div>
+          <div class="waveform-frame">
+            <canvas id="waveform" width="720" height="154" aria-label="Forme d’onde du son sélectionné"></canvas>
+          </div>
+
+          <div id="analysis-strip" class="analysis-strip" aria-label="Analyse audio Antipode">
+            <div class="stat-cell" title="Niveau crête en dBFS"><span class="stat-label">Crête</span><output id="stat-peak">—</output></div>
+            <div class="stat-cell" title="Niveau moyen RMS en dBFS"><span class="stat-label">RMS</span><output id="stat-rms">—</output></div>
+            <div class="stat-cell" title="Centre spectral (Sombre < 250 Hz · Chaud 250–1500 Hz · Brillant > 1500 Hz)"><span class="stat-label">Spectre</span><output id="stat-centroid">—</output></div>
+            <div class="stat-cell" title="Balance stéréo gauche / droite"><span class="stat-label">Stéréo</span><output id="stat-stereo">—</output></div>
+            <div class="stat-cell" title="Durée du fichier source"><span class="stat-label">Durée</span><output id="stat-duration">—</output></div>
+            <span id="stat-clip" class="stat-clip" hidden title="Échantillons à pleine échelle détectés">Clipping</span>
+          </div>
+
+          <div id="play-keyboard" class="play-keyboard" aria-label="Clavier de jeu et d’écoute">
+            <div class="keyboard-bar">
+              <span class="caption" id="keyboard-caption">Jouer le son</span>
+              <div class="keyboard-controls">
+                <button id="kb-mode" type="button" class="mini-pill" aria-pressed="false" title="En mode Assigner, cliquer une touche applique aussi la note à la couche active">Assigner</button>
+                <div class="octave-step" role="group" aria-label="Octave">
+                  <button id="kb-oct-down" type="button" aria-label="Octave inférieure">−</button>
+                  <output id="kb-octave">Oct 3</output>
+                  <button id="kb-oct-up" type="button" aria-label="Octave supérieure">+</button>
+                </div>
+              </div>
+            </div>
+            <div id="kb-keys" class="kb-keys" role="group" aria-label="Notes"></div>
+          </div>
+        </div>
+
+        <div class="inspector-controls">
+          <div class="inspector-tabs" role="tablist" aria-label="Réglages de piste">
+            <button id="mix-tab" type="button" role="tab" aria-controls="mix-panel" aria-selected="true">Mixage</button>
+            <button id="effects-tab" type="button" role="tab" aria-controls="effects-panel" aria-selected="false" tabindex="-1">Effets <span id="effects-badge" class="tab-badge" hidden></span></button>
+            <button id="recipe-tab" type="button" role="tab" aria-controls="recipe-panel" aria-selected="false" tabindex="-1">Antipode DSP <span id="recipe-badge" class="tab-badge" hidden></span></button>
+          </div>
+
+          <div id="mix-panel" role="tabpanel" aria-labelledby="mix-tab">
+            <div class="source-controls">
+              <label class="field"><span>Longueur</span><select id="loop-bars" title="Durée d’un clip en mesures"></select></label>
+              <div class="mix-switches">
+                <button id="reverse" type="button" aria-pressed="false" title="Jouer le son à l’envers">Inverser</button>
+                <button id="mute" type="button" aria-pressed="false" title="Couper le son de la piste (M)">Muet</button>
+                <button id="solo" type="button" aria-pressed="false" title="Écouter cette piste seule dans le mix (S)">Solo</button>
+              </div>
+            </div>
+            <div class="sound-controls">
+              <label class="slider-field"><span>Niveau</span><output id="gain-value" for="gain">—</output><input id="gain" type="range" min="-36" max="6" step="0.5" value="-6" data-default="-6" title="Niveau de la piste en décibels · Double-clic pour réinitialiser"></label>
+              <label class="slider-field"><span>Panoramique</span><output id="pan-value" for="pan">—</output><input id="pan" type="range" min="-1" max="1" step="0.01" value="0" data-default="0" title="Position gauche-droite · Double-clic pour centrer"></label>
+              <label class="slider-field"><span>Filtre</span><output id="cutoff-value" for="cutoff">—</output><input id="cutoff" type="range" min="80" max="20000" step="1" value="20000" data-default="20000" title="Fréquence de coupure passe-bas · Double-clic pour ouvrir"></label>
+              <label class="slider-field"><span>Début</span><output id="offset-value" for="offset">—</output><input id="offset" type="range" min="0" max="300" step="0.01" value="0" data-default="0" title="Position de départ en secondes · Double-clic pour remettre à 0"></label>
+            </div>
+          </div>
+
+          <div id="effects-panel" role="tabpanel" aria-labelledby="effects-tab" hidden>
+            <span class="visually-hidden" id="fx-knob-help">Glisser vers le haut pour augmenter ou vers le bas pour diminuer. Maintenir Maj pour un réglage fin. Double-clic pour réinitialiser. Les flèches du clavier ajustent la valeur.</span>
+            <div class="fx-controls" role="group" aria-label="Effets de la piste">
+              <label class="fx-knob-field" for="fx-pitch" title="Glisser verticalement · Maj fin · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-pitch" type="range" data-fx="pitch" min="-12" max="12" step="0.1" value="0" aria-label="Pitch" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Pitch</span><output id="fx-pitch-value" for="fx-pitch" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-delay" title="Glisser verticalement · Maj fin · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-delay" type="range" data-fx="delay" min="0" max="100" step="1" value="0" aria-label="Délai" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Délai</span><output id="fx-delay-value" for="fx-delay" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-space" title="Glisser verticalement · Maj fin · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-space" type="range" data-fx="space" min="0" max="100" step="1" value="0" aria-label="Espace" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Espace</span><output id="fx-space-value" for="fx-space" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-phaser" title="Doser le balayage du phaser stéréo · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-phaser" type="range" data-fx="phaser" min="0" max="100" step="1" value="0" aria-label="Phaser stéréo" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Phaser stéréo</span><output id="fx-phaser-value" for="fx-phaser" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-filter" title="Refermer le filtre passe-bas résonant · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-filter" type="range" data-fx="filter" min="0" max="100" step="1" value="0" aria-label="Filtre résonant" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Filtre résonant</span><output id="fx-filter-value" for="fx-filter" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-freeze" title="Capturer un instant du son et le tenir en grains · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-freeze" type="range" data-fx="freeze" min="0" max="100" step="1" value="0" aria-label="Gel granulaire" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Gel granulaire</span><output id="fx-freeze-value" for="fx-freeze" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-cloud" title="Étirer la piste en nuage granulaire continu · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-cloud" type="range" data-fx="cloud" min="0" max="100" step="1" value="0" aria-label="Nuage" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Nuage</span><output id="fx-cloud-value" for="fx-cloud" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-resonator" title="Faire résonner la piste sur un accord · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-resonator" type="range" data-fx="resonator" min="0" max="100" step="1" value="0" aria-label="Résonateur" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Résonateur</span><output id="fx-resonator-value" for="fx-resonator" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-flanger" title="Mélanger le son avec une copie modulée · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-flanger" type="range" data-fx="flanger" min="0" max="100" step="1" value="0" aria-label="Flanger" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Flanger</span><output id="fx-flanger-value" for="fx-flanger" aria-live="off"></output>
+              </label>
+              <label class="fx-knob-field" for="fx-dub" title="Écho filtré stéréo gauche-droite · Double-clic reset">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-dub" type="range" data-fx="dub" min="0" max="100" step="1" value="0" aria-label="Écho dub" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Écho dub</span><output id="fx-dub-value" for="fx-dub" aria-live="off"></output>
+              </label>
+            </div>
+            <div class="fx-settings fx-cloud-settings" id="fx-cloud-settings" role="group" aria-label="Sculpture du nuage granulaire" hidden>
+              <div class="fx-cloud-presets" role="group" aria-label="Couleurs de nuage VOID">
+                <span class="caption">Couleurs</span>
+                <button type="button" data-cloud-preset="brume" title="Nuage dense et diffus inspiré de VOID Brume">Brume</button>
+                <button type="button" data-cloud-preset="nappe" title="Grains longs et doux en nappe continue">Nappe</button>
+                <button type="button" data-cloud-preset="eclats" title="Micro-grains dispersés et désaccordés façon Fracture">Éclats</button>
+              </div>
+              <div class="fx-cloud-grid">
+                <label class="slider-field" for="fx-cloud-size"><span>Taille</span><output id="fx-cloud-size-value" for="fx-cloud-size">140 ms</output><input id="fx-cloud-size" type="range" min="15" max="500" step="1" value="140" title="Durée de chaque grain (15 à 500 ms)"></label>
+                <label class="slider-field" for="fx-cloud-density"><span>Densité</span><output id="fx-cloud-density-value" for="fx-cloud-density">20 gr/s</output><input id="fx-cloud-density" type="range" min="2" max="48" step="1" value="20" title="Nombre de grains émis par seconde (2 à 48 gr/s)"></label>
+                <label class="slider-field" for="fx-cloud-spray"><span>Dispersion</span><output id="fx-cloud-spray-value" for="fx-cloud-spray">35 %</output><input id="fx-cloud-spray" type="range" min="0" max="100" step="1" value="35" title="Étalement temporel des grains dans le passé récent"></label>
+                <label class="slider-field" for="fx-cloud-jitter"><span>Désaccord</span><output id="fx-cloud-jitter-value" for="fx-cloud-jitter">0 dt</output><input id="fx-cloud-jitter" type="range" min="0" max="12" step="0.1" value="0" title="Variation aléatoire de hauteur par grain (0 à 12 demi-tons)"></label>
+              </div>
+            </div>
+            <div class="fx-settings" id="fx-resonator-settings" role="group" aria-label="Accord du résonateur" hidden>
+              <label class="field"><span>Tonique</span><select id="fx-resonator-root">
+                <option value="C">Do</option><option value="C#">Do♯</option><option value="D" selected>Ré</option><option value="D#">Ré♯</option>
+                <option value="E">Mi</option><option value="F">Fa</option><option value="F#">Fa♯</option><option value="G">Sol</option>
+                <option value="G#">Sol♯</option><option value="A">La</option><option value="A#">La♯</option><option value="B">Si</option>
+              </select></label>
+              <label class="field"><span>Accord</span><select id="fx-resonator-chord">
+                <option value="minor">Mineur</option><option value="major">Majeur</option><option value="sus2">Sus2</option><option value="sus4">Sus4</option>
+                <option value="fifth">Quinte</option><option value="minor7">Mineur 7</option><option value="major7">Majeur 7</option>
+                <option value="dom7">7 de dominante</option><option value="dim">Diminué</option>
+              </select></label>
+            </div>
+            <div class="fx-settings" id="fx-delay-settings" hidden>
+              <label class="field"><span>Division</span><select id="fx-delay-beats">
+                <option value="0.25">1/16</option><option value="0.5">1/8</option><option value="0.75">1/8 pointée</option><option value="1">1/4</option><option value="1.5">1/4 pointée</option><option value="2">1/2</option>
+              </select></label>
+              <label class="fx-knob-field" for="fx-feedback" title="Glisser verticalement. Maj pour un réglage fin.">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-feedback" type="range" min="0" max="85" step="1" value="35" aria-label="Réinjection" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Réinjection</span><output id="fx-feedback-value" for="fx-feedback" aria-live="off"></output>
+              </label>
+            </div>
+            <div class="fx-curve-heading"><span class="caption" id="fx-curve-title">Automation · Pitch</span><button id="fx-write" type="button" aria-pressed="false" title="Pendant la lecture, déplacer le réglage écrit des points sur la courbe">Écrire en lecture</button><button id="fx-arch" class="quiet" type="button" title="Placer une montée de 0 à +7 demi-tons, puis revenir à 0 sur le morceau">Montée / descente</button><button id="fx-clear" class="quiet" type="button" hidden>Effacer la courbe</button></div>
+            <div class="fx-plot" id="fx-plot"><canvas id="fx-curve" aria-hidden="true"></canvas><span id="fx-playhead" aria-hidden="true" hidden></span></div>
+            <div class="fx-axis" aria-hidden="true"><span>Mes. 1</span><span id="fx-current"></span><span id="fx-end"></span></div>
+            <div class="fx-point-tools">
+              <button id="fx-add" type="button" title="Ajouter un point sur la courbe">+ Point</button>
+              <span id="fx-empty" class="fx-hint">Clique sur la courbe pour placer un point.</span>
+              <label class="field fx-point-tool">Point<select id="fx-point" aria-label="Point à modifier"></select></label>
+              <label class="field fx-point-tool">Mesure<input id="fx-measure" type="number" min="1" step="1"></label>
+              <label class="field fx-point-tool">Temps<input id="fx-beat" type="number" min="1" max="4.9999" step="any"></label>
+              <label class="field fx-point-tool"><span id="fx-point-label">Demi-tons</span><input id="fx-value" type="number" step="any"></label>
+              <button class="fx-point-tool" id="fx-remove" type="button" aria-label="Retirer le point" title="Retirer le point">−</button>
+            </div>
+            <p id="fx-error" class="error" role="alert"></p>
+          </div>
+
+          <div id="recipe-panel" role="tabpanel" aria-labelledby="recipe-tab" hidden>
+            <div id="recipe-wav" class="wav-dsp-section" hidden>
+              <div class="wav-header-bar">
+                <span id="recipe-wav-label">Cette piste utilise un fichier WAV.</span>
+                <div class="wav-header-actions">
+                  <button id="recipe-load" type="button" hidden>Ouvrir la recette source</button>
+                  <button id="guitar-load" type="button" hidden>Éditer la partition</button>
+                </div>
+              </div>
+              <div id="wav-process-box" class="wav-process-box">
+                <div class="sub-header">
+                  <span class="caption">Traitement Antipode (process_audio)</span>
+                  <button id="proc-reset" type="button" class="quiet mini-btn">Réinitialiser</button>
+                </div>
+                <div class="dsp-grid">
+                  <label class="slider-field" for="proc-highpass"><span>Coupe-bas</span><output id="proc-highpass-val">0 Hz</output><input id="proc-highpass" type="range" min="0" max="10000" step="10" value="0" data-default="0"></label>
+                  <label class="slider-field" for="proc-lowpass"><span>Coupe-haut</span><output id="proc-lowpass-val">20 kHz</output><input id="proc-lowpass" type="range" min="20" max="20000" step="10" value="20000" data-default="20000"></label>
+                  <label class="slider-field" for="proc-gain"><span>Gain</span><output id="proc-gain-val">0 dB</output><input id="proc-gain" type="range" min="-36" max="24" step="0.5" value="0" data-default="0"></label>
+                  <label class="slider-field" for="proc-norm-db">
+                    <span class="inline-check"><input id="proc-norm-on" type="checkbox"> Normaliser</span>
+                    <output id="proc-norm-val">Off</output>
+                    <input id="proc-norm-db" type="range" min="-24" max="-1" step="0.5" value="-3" data-default="-3" disabled>
+                  </label>
+                  <label class="field"><span>Fade in (s)</span><input id="proc-fade-in" type="number" min="0" max="30" step="0.01" value="0"></label>
+                  <label class="field"><span>Fade out (s)</span><input id="proc-fade-out" type="number" min="0" max="30" step="0.01" value="0"></label>
+                </div>
+                <div class="proc-footer">
+                  <label class="inline-check"><input id="proc-reverse" type="checkbox"> Inverser le WAV</label>
+                  <input id="proc-name" type="text" maxlength="64" placeholder="Nom de sortie (auto)…" aria-label="Nom du WAV traité">
+                  <div class="proc-actions">
+                    <button id="proc-preview" type="button" aria-pressed="false" title="Écouter le résultat sans enregistrer">Aperçu</button>
+                    <button id="proc-new-track" type="button" title="Sauver le WAV traité et l’ajouter sur une nouvelle piste">+ Piste</button>
+                    <button id="proc-apply" type="button" class="primary" title="Sauver un nouveau WAV traité et l’appliquer à cette piste">Appliquer</button>
+                  </div>
+                </div>
+                <p id="proc-error" class="error" role="alert"></p>
+              </div>
+            </div>
+
+            <div class="recipe-section" id="recipe-editor" hidden>
+              <div class="recipe-global-bar">
+                <div class="recipe-global-fields">
+                  <label class="field compact-field">
+                    <span>Durée (s)</span>
+                    <div class="input-with-chips">
+                      <input id="recipe-duration" type="number" min="0.02" max="30" step="0.01">
+                      <div class="mini-chips" role="group" aria-label="Synchroniser la durée aux mesures">
+                        <button type="button" class="chip-btn" data-dur-bars="1" title="1 mesure au BPM du projet">1m</button>
+                        <button type="button" class="chip-btn" data-dur-bars="2" title="2 mesures au BPM du projet">2m</button>
+                        <button type="button" class="chip-btn" data-dur-bars="4" title="4 mesures au BPM du projet">4m</button>
+                      </div>
+                    </div>
+                  </label>
+                  <label class="field compact-field"><span>Crête (dB)</span><input id="recipe-peak" type="number" min="-60" max="-1" step="0.5"></label>
+                  <label class="field compact-field">
+                    <span>Graine</span>
+                    <div class="input-with-btn">
+                      <input id="recipe-seed" type="number" min="0" max="4294967295" step="1">
+                      <button id="recipe-seed-rand" type="button" class="icon-mini" title="Nouvelle graine aléatoire" aria-label="Graine aléatoire">↻</button>
+                    </div>
+                  </label>
+                </div>
+                <div class="recipe-heading">
+                  <button id="recipe-auto-audition" type="button" aria-pressed="false" title="Rejouer automatiquement le son après chaque modification">Auto-écoute</button>
+                  <button id="recipe-save-wav" type="button" title="Rendre et sauvegarder WAV + recette JSON dans la sonothèque">Sauver WAV</button>
+                  <button id="recipe-open" type="button" aria-haspopup="dialog" title="Éditer le JSON complet">JSON</button>
+                </div>
+              </div>
+
+              <div class="recipe-subtabs" role="tablist" aria-label="Sections de la recette">
+                <button id="recipe-sub-layers" type="button" role="tab" aria-selected="true">Couches</button>
+                <button id="recipe-sub-fx" type="button" role="tab" aria-selected="false">Effets maître <span id="recipe-fx-badge" class="tab-badge" hidden></span></button>
+              </div>
+
+              <div id="recipe-layers-pane" class="recipe-pane">
+                <div id="layer-timeline" class="layer-timeline" aria-label="Répartition temporelle des couches"></div>
+                <div class="layer-actions">
+                  <label class="field" for="layer-picker">Couche<select id="layer-picker"></select></label>
+                  <button id="layer-add" type="button" title="Ajouter une couche" aria-label="Ajouter une couche">＋</button>
+                  <button id="layer-dup" type="button" title="Dupliquer la couche" aria-label="Dupliquer la couche">⧉</button>
+                  <button id="layer-remove" type="button" title="Retirer la couche" aria-label="Retirer la couche">−</button>
+                </div>
+
+                <div class="dsp-card">
+                  <div class="layer-source-row">
+                    <label class="field" id="layer-source-kind-wrap" hidden><span>Source</span><select id="layer-source-kind"><option value="preset">Synthèse</option><option value="material">Matériau</option></select></label>
+                    <label class="field" id="preset-wrap"><span>Timbre</span><select id="preset"><option>—</option></select></label>
+                    <label class="field" id="layer-material-wrap" hidden><span>Matériau</span><select id="layer-material"></select></label>
+                    <label class="field" id="layer-gesture-wrap" hidden><span>Geste</span><select id="layer-gesture"><option value="strike">Frappe (strike)</option><option value="rub">Frottement (rub)</option></select></label>
+                    <label class="field"><span>Note / Hz</span><input id="note" type="text" autocomplete="off" title="Note (ex. D3, F#2) ou fréquence (20–8000 Hz)"></label>
+                    <label class="field"><span>Fin glissando</span><input id="note-end" type="text" autocomplete="off" placeholder="Fixe" title="Note ou fréquence de fin pour un glissando (non disponible sur kick, noise, wind, matériau)"></label>
+                  </div>
+                  <p id="preset-desc" class="preset-desc"></p>
+                  <div id="layer-damping-wrap" class="damping-row" hidden>
+                    <label class="slider-field" for="layer-damping"><span>Amortissement (damping)</span><output id="layer-damping-val">20 %</output><input id="layer-damping" type="range" min="0" max="1" step="0.01" value="0.2" data-default="0.2"></label>
+                  </div>
+                </div>
+
+                <div class="dsp-card">
+                  <div class="layer-fields">
+                    <label class="field"><span>Début (s)</span><input id="layer-start" type="number" min="0" max="30" step="0.01"></label>
+                    <label class="field"><span>Durée (s)</span><input id="layer-duration" type="number" min="0.02" max="30" step="0.01"></label>
+                    <label class="field"><span>Fade in (s)</span><input id="layer-fade-in" type="number" min="0" max="30" step="0.005" placeholder="auto"></label>
+                    <label class="field"><span>Fade out (s)</span><input id="layer-fade-out" type="number" min="0" max="30" step="0.005" placeholder="auto"></label>
+                    <label class="field"><span>Niveau (dB)</span><input id="layer-level" type="number" min="-60" max="0" step="0.5"></label>
+                  </div>
+                  <div class="dsp-grid layer-sliders">
+                    <label class="slider-field" for="layer-pan"><span>Pan début</span><output id="layer-pan-val">C</output><input id="layer-pan" type="range" min="-1" max="1" step="0.01" value="0" data-default="0"></label>
+                    <label class="slider-field" for="layer-pan-end"><span>Pan fin (mouvement)</span><output id="layer-pan-end-val">C</output><input id="layer-pan-end" type="range" min="-1" max="1" step="0.01" value="0" data-default="0"></label>
+                    <label class="slider-field" for="layer-highpass"><span>Coupe-bas couche</span><output id="layer-highpass-val">0 Hz</output><input id="layer-highpass" type="range" min="0" max="10000" step="10" value="0" data-default="0"></label>
+                    <label class="slider-field" for="layer-lowpass"><span>Coupe-haut couche</span><output id="layer-lowpass-val">20 kHz</output><input id="layer-lowpass" type="range" min="20" max="20000" step="10" value="20000" data-default="20000"></label>
+                  </div>
+                  <div class="layer-seed-row">
+                    <label class="field compact-field">
+                      <span>Graine couche</span>
+                      <div class="input-with-btn">
+                        <input id="layer-seed" type="number" min="0" max="4294967295" step="1" placeholder="héritée">
+                        <button id="layer-seed-rand" type="button" class="icon-mini" title="Graine aléatoire pour cette couche" aria-label="Graine aléatoire">↻</button>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div id="recipe-fx-pane" class="recipe-pane" hidden>
+                <div class="dsp-card">
+                  <div class="sub-header">
+                    <span class="caption">Chaîne maître Antipode (recipe.effects)</span>
+                    <button id="rfx-reset" type="button" class="quiet mini-btn">Réinitialiser</button>
+                  </div>
+                  <div class="dsp-grid">
+                    <label class="slider-field" for="rfx-highpass"><span>Coupe-bas</span><output id="rfx-highpass-val">0 Hz</output><input id="rfx-highpass" type="range" min="0" max="10000" step="10" value="0" data-default="0"></label>
+                    <label class="slider-field" for="rfx-lowpass"><span>Coupe-haut</span><output id="rfx-lowpass-val">20 kHz</output><input id="rfx-lowpass" type="range" min="20" max="20000" step="10" value="20000" data-default="20000"></label>
+                    <label class="slider-field" for="rfx-drive"><span>Saturation (Drive)</span><output id="rfx-drive-val">1,0×</output><input id="rfx-drive" type="range" min="1" max="12" step="0.1" value="1" data-default="1"></label>
+                    <label class="slider-field" for="rfx-delay-mix"><span>Délai · Mix</span><output id="rfx-delay-mix-val">0 %</output><input id="rfx-delay-mix" type="range" min="0" max="1" step="0.01" value="0" data-default="0"></label>
+                    <div class="slider-with-chips">
+                      <label class="slider-field" for="rfx-delay-seconds"><span>Délai · Temps</span><output id="rfx-delay-seconds-val">0,38 s</output><input id="rfx-delay-seconds" type="range" min="0.01" max="2" step="0.005" value="0.375" data-default="0.375"></label>
+                      <div class="mini-chips" role="group" aria-label="Synchroniser le délai au tempo">
+                        <button type="button" class="chip-btn" data-delay-div="0.25">1/16</button>
+                        <button type="button" class="chip-btn" data-delay-div="0.5">1/8</button>
+                        <button type="button" class="chip-btn" data-delay-div="0.75">1/8.</button>
+                        <button type="button" class="chip-btn" data-delay-div="1">1/4</button>
+                      </div>
+                    </div>
+                    <label class="slider-field" for="rfx-delay-feedback"><span>Délai · Réinjection</span><output id="rfx-delay-feedback-val">35 %</output><input id="rfx-delay-feedback" type="range" min="0" max="0.85" step="0.01" value="0.35" data-default="0.35"></label>
+                    <label class="slider-field" for="rfx-reverb-mix"><span>Réverbe · Mix</span><output id="rfx-reverb-mix-val">0 %</output><input id="rfx-reverb-mix" type="range" min="0" max="1" step="0.01" value="0" data-default="0"></label>
+                    <label class="slider-field" for="rfx-reverb-seconds"><span>Réverbe · Durée</span><output id="rfx-reverb-seconds-val">1,8 s</output><input id="rfx-reverb-seconds" type="range" min="0.1" max="5" step="0.05" value="1.8" data-default="1.8"></label>
+                  </div>
+                </div>
+              </div>
+
+              <p id="layer-error" class="error" role="status"></p>
+
+              <dialog id="recipe-dialog" aria-labelledby="recipe-dialog-title">
+                <div class="dialog-heading"><h2 id="recipe-dialog-title">Recette JSON</h2><button id="recipe-close" type="button" aria-label="Fermer la recette">×</button></div>
+                <label class="field" for="recipe-json">Recette complète<textarea id="recipe-json" rows="15" spellcheck="false"></textarea></label>
+                <p id="recipe-error" class="error" role="alert"></p>
+                <div class="dialog-actions"><button id="recipe-reset" type="button">Rétablir le JSON</button><button id="recipe-apply" class="primary" type="button">Appliquer</button></div>
+              </dialog>
+            </div>
+          </div>
+        </div>
+
+        <div class="inspector-actions">
+          <button id="duplicate-track" class="quiet" type="button" title="Dupliquer cette piste dans l’arrangement">Dupliquer la piste</button>
+          <button id="remove-track" class="quiet" type="button" title="Retirer cette piste de l’arrangement">Retirer la piste</button>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="library-dialog" aria-labelledby="library-title">
+      <div class="dialog-heading"><h2 id="library-title">Bibliothèque de sons</h2><button id="close-library" type="button" aria-label="Fermer la bibliothèque">×</button></div>
+      <input id="library-search" type="search" placeholder="Rechercher un son…" aria-label="Rechercher un son">
+      <div class="library-filters" role="group" aria-label="Type de son"><button id="library-wavs" type="button" aria-pressed="true">Fichiers WAV</button><button id="library-presets" type="button" aria-pressed="false">Synthèses</button><button id="refresh-library" type="button" class="quiet">Actualiser</button></div>
+      <div id="library-results" aria-label="Sons disponibles"></div>
+      <p id="library-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <label class="button quiet import-button">Importer une recette<input id="import-recipe" class="visually-hidden" type="file" accept=".json,application/json"></label>
+        <button id="audition-sound" type="button">Écouter</button>
+        <button id="add-track" class="primary" type="button">Ajouter une piste</button>
+      </div>
+    </dialog>
+
+    <dialog id="creator-dialog" class="creator-dialog" aria-labelledby="creator-title">
+      <div class="dialog-heading">
+        <h2 id="creator-title">Créer un son Antipode</h2>
+        <button id="creator-close" type="button" aria-label="Fermer">×</button>
+      </div>
+      <div class="creator-tabs" role="tablist" aria-label="Mode de création">
+        <button id="creator-tab-synth" type="button" role="tab" aria-selected="true">Synthèse &amp; Modèles</button>
+        <button id="creator-tab-guitar" type="button" role="tab" aria-selected="false" hidden>Guitare (riff)</button>
+      </div>
+
+      <div id="creator-synth-pane" class="creator-pane">
+        <div class="creator-section">
+          <span class="caption">Modèles prêts à sculpter</span>
+          <div id="creator-templates" class="template-grid"></div>
+        </div>
+        <div class="creator-section">
+          <span class="caption">Ou partir d’un timbre Antipode</span>
+          <div class="creator-form-grid">
+            <label class="field"><span>Nom de la piste</span><input id="creator-name" type="text" maxlength="100" value="Nouvelle synthèse"></label>
+            <label class="field"><span>Timbre</span><select id="creator-preset"></select></label>
+            <label class="field"><span>Note / Hz</span><input id="creator-note" type="text" value="D3"></label>
+            <label class="field"><span>Mesures</span><select id="creator-bars"><option value="1">1 mesure</option><option value="2" selected>2 mesures</option><option value="4">4 mesures</option><option value="8">8 mesures</option></select></label>
+          </div>
+          <p id="creator-preset-desc" class="preset-desc"></p>
+          <div class="dsp-grid">
+            <label class="slider-field" for="creator-drive"><span>Saturation (Drive)</span><output id="creator-drive-val">1,0×</output><input id="creator-drive" type="range" min="1" max="8" step="0.1" value="1"></label>
+            <label class="slider-field" for="creator-reverb"><span>Réverbe</span><output id="creator-reverb-val">18 %</output><input id="creator-reverb" type="range" min="0" max="1" step="0.01" value="0.18"></label>
+            <label class="slider-field" for="creator-delay"><span>Délai</span><output id="creator-delay-val">0 %</output><input id="creator-delay" type="range" min="0" max="1" step="0.01" value="0"></label>
+            <label class="slider-field" for="creator-lowpass"><span>Filtre coupe-haut</span><output id="creator-lowpass-val">12 kHz</output><input id="creator-lowpass" type="range" min="120" max="20000" step="20" value="12000"></label>
+          </div>
+        </div>
+        <p id="creator-error" class="error" role="alert"></p>
+        <div class="dialog-actions">
+          <button id="creator-audition" type="button" aria-pressed="false">Écouter</button>
+          <button id="creator-add" class="primary" type="button">Créer la piste</button>
+        </div>
+      </div>
+
+      <div id="creator-guitar-pane" class="creator-pane" hidden>
+        <div class="creator-form-grid guitar-grid">
+          <label class="field"><span>Nom</span><input id="guitar-name" type="text" maxlength="64" value="Riff guitare"></label>
+          <label class="field"><span>Son</span><select id="guitar-tone"><option value="heavy">Heavy (distorsion)</option><option value="clean">Clean (clair)</option></select></label>
+          <label class="field"><span>Accordage</span><select id="guitar-tuning">
+            <option value="drop C">Drop C</option>
+            <option value="drop D">Drop D</option>
+            <option value="standard E">Standard E</option>
+            <option value="drop B">Drop B</option>
+            <option value="drop A">Drop A</option>
+            <option value="drop G">Drop G</option>
+            <option value="drop F#">Drop F#</option>
+          </select></label>
+          <label class="field"><span>BPM</span><input id="guitar-bpm" type="number" min="40" max="240" step="1" value="120"></label>
+        </div>
+        <div class="dsp-grid guitar-sliders">
+          <label class="slider-field" for="guitar-gain"><span>Gain ampli</span><output id="guitar-gain-val">7,0</output><input id="guitar-gain" type="range" min="1" max="10" step="0.5" value="7"></label>
+          <label class="slider-field" for="guitar-feel"><span>Feel (jeu humain)</span><output id="guitar-feel-val">72 %</output><input id="guitar-feel" type="range" min="0" max="1" step="0.02" value="0.72"></label>
+          <label class="slider-field" for="guitar-body"><span>Body (résonance grave)</span><output id="guitar-body-val">25 %</output><input id="guitar-body" type="range" min="0" max="1" step="0.02" value="0.25"></label>
+          <label class="field compact-field">
+            <span>Graine</span>
+            <div class="input-with-btn">
+              <input id="guitar-seed" type="number" min="0" max="4294967295" step="1" value="42">
+              <button id="guitar-seed-rand" type="button" class="icon-mini" title="Graine aléatoire" aria-label="Graine aléatoire">↻</button>
+            </div>
+          </label>
+        </div>
+        <div class="guitar-presets-bar">
+          <span class="caption">Exemples</span>
+          <button type="button" class="chip-btn" data-guitar-tpl="chug">Drop C Heavy</button>
+          <button type="button" class="chip-btn" data-guitar-tpl="groove">Groove Palm-Mute</button>
+          <button type="button" class="chip-btn" data-guitar-tpl="arpeggio">Arpège Clean</button>
+        </div>
+        <label class="field" for="guitar-bars">
+          <span>Partition · 1 à 8 mesures (12, 16 ou 24 cellules par ligne)</span>
+          <textarea id="guitar-bars" class="score-input" rows="4" spellcheck="false"></textarea>
+        </label>
+        <label class="inline-check guitar-right-toggle"><input id="guitar-dual" type="checkbox"> Piste droite séparée (double-tracking stéréo)</label>
+        <label class="field" id="guitar-right-wrap" for="guitar-right-bars" hidden>
+          <span>Partition droite (même nombre de mesures)</span>
+          <textarea id="guitar-right-bars" class="score-input" rows="3" spellcheck="false"></textarea>
+        </label>
+        <p class="preset-desc">Notation : <code>m0</code> palm mute · <code>mp0</code> quinte étouffée · <code>n3</code> note · <code>p3</code> power chord · <code>n7@2&gt;10</code> glissando corde 2 · <code>h5</code> harmonique · <code>r</code> scrape · <code>x</code> étouffé · <code>.</code> silence · <code>-</code> tenue · <code>!</code>/<code>?</code> accent/ghost · <code>~</code> laisser sonner</p>
+        <p id="guitar-error" class="error" role="alert"></p>
+        <div class="dialog-actions">
+          <button id="guitar-preview" type="button" aria-pressed="false">Écouter l’aperçu</button>
+          <button id="guitar-save" class="primary" type="button">Créer la piste</button>
+        </div>
+      </div>
+    </dialog>
+  </body>
+</html>

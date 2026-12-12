@@ -1,0 +1,13 @@
+Antipode
+Copyright 2026 Antipode contributors
+
+Original website code, documentation and vector artwork are licensed under Apache-2.0.
+The bundled procedural sound studies in audio/ are offered under CC0-1.0, to the
+extent the contributors hold rights in them. See audio/LICENSE.
+
+Vendored third-party assets retain their own licenses. See THIRD_PARTY_NOTICES.md,
+assets/github-LICENSE.txt and assets/vendor/LENIS-LICENSE.txt. No trademark rights
+are granted.
+
+Antipode is an independent project and is not affiliated with OpenAI, Anthropic,
+Google, OpenCode, Antipodes Audio, or Aion FX.
