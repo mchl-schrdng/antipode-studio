@@ -69,12 +69,10 @@ export function createRecipeEditor({
   activeTrack,
   presets,
   presetDetails = () => ({}),
-  capabilities = () => ({ materials: [], layerAutomation: false, guitar: false }),
+  capabilities = () => ({ materials: [], layerAutomation: false }),
   getBarSeconds = () => 2.5,
   hasSidecar,
-  hasGuitarScore = () => false,
   loadSidecar,
-  onOpenGuitarScore,
   onAudition,
   onSaveWav,
   onRender = () => {},
@@ -186,20 +184,13 @@ export function createRecipeEditor({
 
     if (track?.source.kind === 'wav') {
       const available = hasSidecar(track.source.path);
-      const hasScore = hasGuitarScore(track.source.path);
       $('recipe-load').hidden = isRecipe || !available;
       $('recipe-load').disabled = pending.has(track);
-      if ($('guitar-load')) {
-        $('guitar-load').hidden = isRecipe || !hasScore;
-        $('guitar-load').disabled = pending.has(track);
-      }
       $('recipe-wav-label').textContent = isRecipe
         ? 'WAV original · appliquer une modification remplacera sa source par la recette.'
         : available
           ? 'Une recette Antipode accompagne ce WAV.'
-          : hasScore
-            ? 'Une partition guitare accompagne ce WAV.'
-            : 'WAV audio · sculpte-le avec process_audio ci-dessous.';
+          : 'WAV audio · sculpte-le avec process_audio ci-dessous.';
     }
 
     if (!isRecipe) return;
@@ -519,13 +510,6 @@ export function createRecipeEditor({
     }
   };
 
-  if ($('guitar-load')) {
-    $('guitar-load').onclick = () => {
-      const track = activeTrack();
-      if (track?.source.kind === 'wav') onOpenGuitarScore?.(track);
-    };
-  }
-
   // Layer selection & management
   $('layer-picker').onchange = () => {
     const track = activeTrack();
@@ -746,6 +730,62 @@ export function createRecipeEditor({
   }
   if ($('rfx-reset')) {
     $('rfx-reset').onclick = () => edit(recipe => { delete recipe.effects; });
+  }
+
+  // Quick recipe sculpting macros (transpose, flip stereo, darker, mutate)
+  const NOTE_ORDER = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const FLAT_MAP = { Db: 'C#', Eb: 'D#', Gb: 'F#', Ab: 'G#', Bb: 'A#' };
+  function shiftNote(noteStr, semitones) {
+    if (typeof noteStr !== 'string') return noteStr;
+    const m = noteStr.trim().match(/^([A-Ga-g])([#b]?)([0-8])$/);
+    if (!m) return noteStr;
+    const raw = m[1].toUpperCase() + m[2];
+    const norm = FLAT_MAP[raw] || raw;
+    const idx = NOTE_ORDER.indexOf(norm);
+    if (idx < 0) return noteStr;
+    const midi = Math.max(4, Math.min(107, (Number(m[3]) + 1) * 12 + idx + semitones));
+    return NOTE_ORDER[midi % 12] + (Math.floor(midi / 12) - 1);
+  }
+  function shiftFreq(hz, semitones) {
+    return Math.round(Math.min(8000, Math.max(20, hz * Math.pow(2, semitones / 12))) * 100) / 100;
+  }
+  for (const button of document.querySelectorAll?.('[data-recipe-sculpt]') ?? []) {
+    button.onclick = () => {
+      const action = button.dataset.recipeSculpt;
+      const semi = action === 'oct-down' ? -12 : action === 'semi-down' ? -1 : action === 'semi-up' ? 1 : action === 'oct-up' ? 12 : 0;
+      edit(recipe => {
+        if (semi !== 0) {
+          for (const l of recipe.layers) {
+            if (l.preset === 'noise' || l.preset === 'wind') continue;
+            if (l.note) l.note = shiftNote(l.note, semi);
+            else if (l.frequency != null) l.frequency = shiftFreq(l.frequency, semi);
+            if (l.note_end) l.note_end = shiftNote(l.note_end, semi);
+            else if (l.frequency_end != null) l.frequency_end = shiftFreq(l.frequency_end, semi);
+          }
+        } else if (action === 'flip-pan') {
+          for (const l of recipe.layers) {
+            const p = l.pan ?? 0;
+            const pe = l.pan_end;
+            if (pe != null) { l.pan = Math.round(-p * 100) / 100; l.pan_end = Math.round(-pe * 100) / 100; }
+            else if (p !== 0) { l.pan = Math.round(-p * 100) / 100; }
+          }
+        } else if (action === 'darker') {
+          recipe.effects = recipe.effects || {};
+          const lp = recipe.effects.lowpass_hz ?? 12000;
+          recipe.effects.lowpass_hz = Math.max(240, Math.round(lp * 0.65));
+          recipe.effects.drive = Math.min(12, Math.round(((recipe.effects.drive ?? 1) + 0.8) * 10) / 10);
+        } else if (action === 'mutate') {
+          recipe.seed = Math.floor(Math.random() * 999999) + 1;
+          for (const l of recipe.layers) {
+            const jitter = (Math.random() - 0.5) * 0.36;
+            l.pan = Math.max(-1, Math.min(1, Math.round(((l.pan ?? 0) + jitter) * 100) / 100));
+            if (l.lowpass_hz) {
+              l.lowpass_hz = Math.max(180, Math.min(20000, Math.round(l.lowpass_hz * (0.82 + Math.random() * 0.36))));
+            }
+          }
+        }
+      });
+    };
   }
 
   // Raw JSON modal

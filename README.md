@@ -39,7 +39,8 @@ L’onglet **Antipode DSP** et l’inspecteur exposent l’ensemble des capacit�
   - Mode **`Auto-écoute`**, bouton **`Sauver WAV`** (exporte WAV + recette `.json` dans `~/.antipode/audio`), et éditeur **JSON** complet.
 - **Clavier de jeu intégré** : joue directement une synthèse sur plusieurs octaves (avec mode **Assigner** pour appliquer la note à la couche active) ou joue n’importe quel WAV en pitch chromatique.
 - **Traitement WAV (`process_audio`) & Analyse (`analyze_audio`)** : mesures crête, RMS, centre spectral (`Sombre / Chaud / Brillant`), balance stéréo et détection de clipping en direct, plus traitement non destructif (`highpass_hz`, `lowpass_hz`, `gain_db`, `fade_in`, `fade_out`, `normalize_db`, `reverse`) avec **Aperçu**, **Appliquer** ou **+ Piste**.
-- **Créateur de sons (`✦ Nouveau son`)** : modèles prêts à sculpter, synthèse rapide par timbre et éditeur de partition **Guitare (`render_guitar_riff`)** avec sauvegarde `.wav` + `.score.json` (activé automatiquement lorsque le moteur guitare est installé).
+- **Créateur de sons (`✦ Nouveau son`)** : modèles prêts à sculpter et synthèse rapide par timbre Antipode.
+- **Sculpture rapide (`Antipode DSP`)** : transposition `±1 / ±12 st`, inversion stéréo, assombrissement, mutation organique sur recettes, et préréglages rapides (`Sub propre`, `Velours sombre`, `Air & Clarté`, `Inverser + Fondu`) sur WAV.
 
 ## Effets temps réel & automation
 

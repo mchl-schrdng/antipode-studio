@@ -123,21 +123,21 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     ctx.beginPath();
     envelope.forEach((p, i) => i ? ctx.lineTo(x(p.beat), y(p.value)) : ctx.moveTo(x(p.beat), y(p.value)));
     ctx.lineWidth = 1.7;
-    ctx.strokeStyle = '#ceb0fc';
+    ctx.strokeStyle = '#f04a36';
     ctx.setLineDash(all.length ? [] : [4, 4]);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.lineTo(x(end), height);
     ctx.lineTo(x(0), height);
     ctx.closePath();
-    ctx.fillStyle = '#c5a0ff0f';
+    ctx.fillStyle = '#eb362018';
     ctx.fill();
     for (const point of visible) {
       ctx.beginPath();
       ctx.arc(x(point.beat), y(point.value), point === selected ? 4.5 : 3.5, 0, 2 * Math.PI);
-      ctx.fillStyle = point === selected ? '#eee7fa' : '#b792e8';
+      ctx.fillStyle = point === selected ? '#ffd4cc' : '#eb4b36';
       ctx.fill();
-      ctx.strokeStyle = '#26202f';
+      ctx.strokeStyle = '#2a1412';
       ctx.stroke();
     }
   }

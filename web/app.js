@@ -9,7 +9,7 @@ const $ = id => document.getElementById(id);
 const audio = new StudioAudio();
 const number = (value, min, max) => Math.min(max, Math.max(min, Number(value)));
 const toSeconds = (project, bars = project.bars) => barSeconds(project) * bars;
-const TRACK_PALETTE = ['#b8a1e6', '#8ebaa3', '#d4b383', '#8ca7cd', '#c795aa', '#89b7bb', '#c4b885', '#9da0d4'];
+const TRACK_PALETTE = ['#eb4b36', '#8ebaa3', '#d4b383', '#8ca7cd', '#d97c66', '#89b7bb', '#c4b885', '#a9897b'];
 
 function readPref(key, fallback) {
   try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
@@ -1152,9 +1152,7 @@ function setup() {
     getBarSeconds: () => barSeconds(project),
     apply: changeRecipe, status,
     hasSidecar: path => library.sounds.some(sound => sound.path === path && sound.hasRecipe),
-    hasGuitarScore: path => library.sounds.some(sound => sound.path === path && sound.hasGuitarScore),
     loadSidecar: path => api('sound-recipe?' + new URLSearchParams({ path })),
-    onOpenGuitarScore: track => soundStudio?.openGuitarScoreForTrack(track),
     onAudition: track => {
       if (track) void audition(track, $('audition-track'), Infinity).catch(error => status(error.message, true));
     },

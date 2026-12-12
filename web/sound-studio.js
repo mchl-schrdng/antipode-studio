@@ -18,45 +18,6 @@ const KEYS = [
   { note: 'C', sharp: false, offset: 12, nextOctave: true },
 ];
 
-const GUITAR_TEMPLATES = {
-  chug: {
-    name: 'Drop C Heavy',
-    tone: 'heavy',
-    tuning: 'drop C',
-    gain: 7.5,
-    feel: 0.72,
-    body: 0.35,
-    bars: [
-      'm0! m0 . m0 m0! . p3 - m0! m0 . m0 p5 - p3 .',
-      'm0! m0 . m0 m0! . p3 - m0! m0 p6 - p5 - p3 .',
-    ],
-  },
-  groove: {
-    name: 'Groove Palm-Mute',
-    tone: 'heavy',
-    tuning: 'drop D',
-    gain: 7,
-    feel: 0.8,
-    body: 0.25,
-    bars: [
-      'm0! . m0? m0 p0! . x . m0! m0? p3 - . m0? h5 .',
-      'm0! . m0? m0 p5! . p3 - m0! . m0? x n7@2>10 - - .',
-    ],
-  },
-  arpeggio: {
-    name: 'Arpège Clean',
-    tone: 'clean',
-    tuning: 'standard E',
-    gain: 4,
-    feel: 0.65,
-    body: 0.2,
-    bars: [
-      'n0@6~ . n2@5~ . n2@4~ . n0@3~ . n0@2~ . n0@3~ . n2@4~ . n2@5~ .',
-      'n3@6~ . n2@5~ . n0@4~ . n0@3~ . n3@2~ . n0@3~ . n0@4~ . n2@5~ .',
-    ],
-  },
-};
-
 function fmtHz(hz) {
   if (!hz) return '0 Hz';
   return hz >= 1000 ? fmtHzNum.format(hz / 1000) + ' kHz' : Math.round(hz) + ' Hz';
@@ -208,7 +169,6 @@ export function createSoundStudio({
   let previewButton = null;
   let kbOctave = 3;
   let kbAssign = false;
-  let guitarEditTrack = null;
 
   function stopPreview() {
     if (previewSource) {
@@ -496,16 +456,31 @@ export function createSoundStudio({
   $('proc-apply').onclick = () => applyProcess(false);
   $('proc-new-track').onclick = () => applyProcess(true);
 
-  // ---- 4. NEW SOUND & GUITAR RIFF CREATOR DIALOG ----
-  const creatorDialog = $('creator-dialog');
-
-  function selectCreatorTab(tab) {
-    $('creator-tab-synth').setAttribute('aria-selected', String(tab === 'synth'));
-    $('creator-tab-guitar').setAttribute('aria-selected', String(tab === 'guitar'));
-    $('creator-synth-pane').hidden = tab !== 'synth';
-    $('creator-guitar-pane').hidden = tab !== 'guitar';
-    stopPreview();
+  const WAV_PRESETS = {
+    sub:     { highpass: 28,  lowpass: 180,   gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    reverse: false },
+    velvet:  { highpass: 40,  lowpass: 2200,  gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    reverse: false },
+    air:     { highpass: 280, lowpass: 12000, gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    reverse: false },
+    reverse: { highpass: 0,   lowpass: 20000, gain: 0, norm: false, normDb: -3, fadeIn: 0.08, fadeOut: 0.15, reverse: true },
+  };
+  for (const btn of document.querySelectorAll('[data-wav-preset]')) {
+    btn.onclick = () => {
+      const p = WAV_PRESETS[btn.dataset.wavPreset];
+      if (!p) return;
+      $('proc-highpass').value = String(p.highpass);
+      $('proc-lowpass').value = String(p.lowpass);
+      $('proc-gain').value = String(p.gain);
+      $('proc-norm-on').checked = p.norm;
+      $('proc-norm-db').disabled = !p.norm;
+      $('proc-norm-db').value = String(p.normDb);
+      $('proc-fade-in').value = String(p.fadeIn);
+      $('proc-fade-out').value = String(p.fadeOut);
+      $('proc-reverse').checked = p.reverse;
+      paintProcessValues();
+    };
   }
+
+  // ---- 4. NEW SOUND CREATOR DIALOG ----
+  const creatorDialog = $('creator-dialog');
 
   function buildCustomRecipe() {
     const preset = $('creator-preset').value;
@@ -555,52 +530,6 @@ export function createSoundStudio({
     $('creator-preset-desc').textContent = details[$('creator-preset').value] ?? '';
   }
 
-  function paintGuitarSliders() {
-    $('guitar-gain-val').textContent = fmtNum.format(Number($('guitar-gain').value));
-    $('guitar-feel-val').textContent = Math.round(Number($('guitar-feel').value) * 100) + ' %';
-    $('guitar-body-val').textContent = Math.round(Number($('guitar-body').value) * 100) + ' %';
-  }
-
-  function loadGuitarTemplate(tplKey) {
-    const tpl = GUITAR_TEMPLATES[tplKey];
-    if (!tpl) return;
-    $('guitar-name').value = tpl.name;
-    $('guitar-tone').value = tpl.tone;
-    $('guitar-tuning').value = tpl.tuning;
-    $('guitar-gain').value = String(tpl.gain);
-    $('guitar-feel').value = String(tpl.feel);
-    $('guitar-body').value = String(tpl.body);
-    $('guitar-bars').value = tpl.bars.join('\n');
-    $('guitar-dual').checked = false;
-    $('guitar-right-wrap').hidden = true;
-    $('guitar-right-bars').value = '';
-    paintGuitarSliders();
-  }
-
-  function readGuitarScore() {
-    const bars = $('guitar-bars').value.split('\n').map(line => line.trim()).filter(Boolean);
-    if (!bars.length || bars.length > 8) throw new Error('Écris entre 1 et 8 mesures dans la partition.');
-    const score = {
-      performance_version: 4,
-      tone: $('guitar-tone').value,
-      tuning: $('guitar-tuning').value,
-      bpm: Number($('guitar-bpm').value),
-      gain: Number($('guitar-gain').value),
-      feel: Number($('guitar-feel').value),
-      body: Number($('guitar-body').value),
-      seed: Math.max(0, Math.round(Number($('guitar-seed').value) || 0)),
-      bars,
-    };
-    if ($('guitar-dual').checked) {
-      const rightBars = $('guitar-right-bars').value.split('\n').map(line => line.trim()).filter(Boolean);
-      if (rightBars.length !== bars.length) {
-        throw new Error('La piste droite doit contenir exactement le même nombre de mesures (' + bars.length + ').');
-      }
-      score.right_bars = rightBars;
-    }
-    return score;
-  }
-
   function populateCreator() {
     const lib = getLibrary();
     const presets = lib?.presets ?? [];
@@ -633,50 +562,17 @@ export function createSoundStudio({
       };
       grid.append(card);
     }
-
-    const hasGuitar = Boolean(lib?.capabilities?.guitar);
-    $('creator-tab-guitar').hidden = !hasGuitar;
-    if (hasGuitar && !$('guitar-bars').value.trim()) {
-      loadGuitarTemplate('chug');
-      $('guitar-bpm').value = String(getProject()?.bpm ?? 120);
-    }
   }
 
-  function openCreator(tab = 'synth', existingGuitar = null) {
-    guitarEditTrack = existingGuitar?.track ?? null;
+  function openCreator() {
     populateCreator();
     $('creator-error').textContent = '';
-    $('guitar-error').textContent = '';
-    if (existingGuitar?.score) {
-      const s = existingGuitar.score;
-      $('guitar-name').value = existingGuitar.track.name || 'Riff guitare';
-      $('guitar-tone').value = s.tone || 'heavy';
-      $('guitar-tuning').value = s.tuning || 'drop C';
-      $('guitar-bpm').value = String(s.bpm || getProject()?.bpm || 120);
-      $('guitar-gain').value = String(s.gain ?? 7);
-      $('guitar-feel').value = String(s.feel ?? 0.72);
-      $('guitar-body').value = String(s.body ?? 0.25);
-      $('guitar-seed').value = String(s.seed ?? 42);
-      $('guitar-bars').value = Array.isArray(s.bars) ? s.bars.join('\n') : '';
-      const hasRight = Array.isArray(s.right_bars) && s.right_bars.length > 0;
-      $('guitar-dual').checked = hasRight;
-      $('guitar-right-wrap').hidden = !hasRight;
-      $('guitar-right-bars').value = hasRight ? s.right_bars.join('\n') : '';
-      paintGuitarSliders();
-      $('guitar-save').textContent = 'Mettre à jour la piste';
-    } else {
-      $('guitar-bpm').value = String(getProject()?.bpm ?? 120);
-      $('guitar-save').textContent = 'Créer la piste';
-    }
-    selectCreatorTab(tab);
     creatorDialog.showModal();
   }
 
-  $('open-creator').onclick = () => openCreator('synth');
+  $('open-creator').onclick = () => openCreator();
   $('creator-close').onclick = () => creatorDialog.close();
   creatorDialog.addEventListener('close', stopPreview);
-  $('creator-tab-synth').onclick = () => selectCreatorTab('synth');
-  $('creator-tab-guitar').onclick = () => selectCreatorTab('guitar');
 
   for (const id of ['creator-drive', 'creator-reverb', 'creator-delay', 'creator-lowpass']) {
     $(id).addEventListener('input', paintCreatorSliders);
@@ -718,85 +614,6 @@ export function createSoundStudio({
     }
   };
 
-  // Guitar controls
-  for (const id of ['guitar-gain', 'guitar-feel', 'guitar-body']) {
-    $(id).addEventListener('input', paintGuitarSliders);
-  }
-  $('guitar-seed-rand').onclick = () => { $('guitar-seed').value = String(Math.floor(Math.random() * 999999) + 1); };
-  $('guitar-dual').onchange = () => { $('guitar-right-wrap').hidden = !$('guitar-dual').checked; };
-  for (const btn of document.querySelectorAll('[data-guitar-tpl]')) {
-    btn.onclick = () => loadGuitarTemplate(btn.dataset.guitarTpl);
-  }
-
-  $('guitar-preview').onclick = async () => {
-    if (previewButton === $('guitar-preview')) { stopPreview(); return; }
-    $('guitar-error').textContent = '';
-    $('guitar-preview').disabled = true;
-    $('guitar-save').disabled = true;
-    try {
-      const score = readGuitarScore();
-      status('Rendu de l’aperçu guitare…');
-      const response = await fetch('/api/guitar-preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ score }),
-      });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || 'Rendu guitare impossible.');
-      }
-      const bytes = await response.arrayBuffer();
-      await playRawWavBuffer(bytes, $('guitar-preview'));
-      status('Aperçu guitare prêt');
-    } catch (error) {
-      $('guitar-error').textContent = error.message;
-      status(error.message, true);
-    } finally {
-      $('guitar-preview').disabled = false;
-      $('guitar-save').disabled = false;
-    }
-  };
-
-  $('guitar-save').onclick = async () => {
-    $('guitar-error').textContent = '';
-    stopPreview();
-    $('guitar-preview').disabled = true;
-    $('guitar-save').disabled = true;
-    try {
-      const score = readGuitarScore();
-      const name = $('guitar-name').value.trim() || 'riff-guitare';
-      status('Rendu et sauvegarde du riff guitare…');
-      const result = await api('guitar-save', { score, name });
-      await refreshLibrary(false, false);
-      const source = { kind: 'wav', path: result.path };
-      if (guitarEditTrack) {
-        await replaceTrackSource(guitarEditTrack, source);
-        status('Partition guitare mise à jour : ' + result.path);
-      } else {
-        addTrack(name, source, Math.min(8, Math.max(1, score.bars.length)));
-        status('Riff guitare ajouté : ' + result.path);
-      }
-      creatorDialog.close();
-    } catch (error) {
-      $('guitar-error').textContent = error.message;
-      status(error.message, true);
-    } finally {
-      $('guitar-preview').disabled = false;
-      $('guitar-save').disabled = false;
-    }
-  };
-
-  async function openGuitarScoreForTrack(track) {
-    try {
-      status('Chargement de la partition guitare…');
-      const score = await api('sound-score?' + new URLSearchParams({ path: track.source.path }));
-      openCreator('guitar', { track, score });
-      status('Partition chargée');
-    } catch (error) {
-      status(error.message, true);
-    }
-  }
-
   paintProcessValues();
 
   return {
@@ -810,7 +627,6 @@ export function createSoundStudio({
     invalidateAnalysis(source) {
       analysisCache.delete(JSON.stringify(source));
     },
-    openGuitarScoreForTrack,
     stopPreview,
   };
 }

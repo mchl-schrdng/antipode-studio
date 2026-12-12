@@ -281,13 +281,19 @@
                 <span id="recipe-wav-label">Cette piste utilise un fichier WAV.</span>
                 <div class="wav-header-actions">
                   <button id="recipe-load" type="button" hidden>Ouvrir la recette source</button>
-                  <button id="guitar-load" type="button" hidden>Éditer la partition</button>
                 </div>
               </div>
               <div id="wav-process-box" class="wav-process-box">
                 <div class="sub-header">
                   <span class="caption">Traitement Antipode (process_audio)</span>
                   <button id="proc-reset" type="button" class="quiet mini-btn">Réinitialiser</button>
+                </div>
+                <div class="quick-sculpt-bar" role="group" aria-label="Préréglages rapides WAV">
+                  <span class="caption">Préréglages</span>
+                  <button type="button" class="chip-btn" data-wav-preset="sub">Sub propre</button>
+                  <button type="button" class="chip-btn" data-wav-preset="velvet">Velours sombre</button>
+                  <button type="button" class="chip-btn" data-wav-preset="air">Air &amp; Clarté</button>
+                  <button type="button" class="chip-btn" data-wav-preset="reverse">Inverser + Fondu</button>
                 </div>
                 <div class="dsp-grid">
                   <label class="slider-field" for="proc-highpass"><span>Coupe-bas</span><output id="proc-highpass-val">0 Hz</output><input id="proc-highpass" type="range" min="0" max="10000" step="10" value="0" data-default="0"></label>
@@ -342,6 +348,17 @@
                   <button id="recipe-save-wav" type="button" title="Rendre et sauvegarder WAV + recette JSON dans la sonothèque">Sauver WAV</button>
                   <button id="recipe-open" type="button" aria-haspopup="dialog" title="Éditer le JSON complet">JSON</button>
                 </div>
+              </div>
+
+              <div class="quick-sculpt-bar" role="group" aria-label="Sculpture rapide de la recette">
+                <span class="caption">Sculpter</span>
+                <button type="button" class="chip-btn" data-recipe-sculpt="oct-down" title="Descendre toutes les couches d’une octave">−12 st</button>
+                <button type="button" class="chip-btn" data-recipe-sculpt="semi-down" title="Descendre toutes les couches d’un demi-ton">−1 st</button>
+                <button type="button" class="chip-btn" data-recipe-sculpt="semi-up" title="Monter toutes les couches d’un demi-ton">+1 st</button>
+                <button type="button" class="chip-btn" data-recipe-sculpt="oct-up" title="Monter toutes les couches d’une octave">+12 st</button>
+                <button type="button" class="chip-btn" data-recipe-sculpt="flip-pan" title="Inverser la stéréo gauche/droite">Inverser stéréo</button>
+                <button type="button" class="chip-btn" data-recipe-sculpt="darker" title="Assombrir le filtre et ajouter un léger grain chaud">Plus sombre</button>
+                <button type="button" class="chip-btn" data-recipe-sculpt="mutate" title="Créer une variation organique (graine, pan, filtres)">↻ Muter</button>
               </div>
 
               <div class="recipe-subtabs" role="tablist" aria-label="Sections de la recette">
@@ -463,10 +480,6 @@
         <h2 id="creator-title">Créer un son Antipode</h2>
         <button id="creator-close" type="button" aria-label="Fermer">×</button>
       </div>
-      <div class="creator-tabs" role="tablist" aria-label="Mode de création">
-        <button id="creator-tab-synth" type="button" role="tab" aria-selected="true">Synthèse &amp; Modèles</button>
-        <button id="creator-tab-guitar" type="button" role="tab" aria-selected="false" hidden>Guitare (riff)</button>
-      </div>
 
       <div id="creator-synth-pane" class="creator-pane">
         <div class="creator-section">
@@ -493,56 +506,6 @@
         <div class="dialog-actions">
           <button id="creator-audition" type="button" aria-pressed="false">Écouter</button>
           <button id="creator-add" class="primary" type="button">Créer la piste</button>
-        </div>
-      </div>
-
-      <div id="creator-guitar-pane" class="creator-pane" hidden>
-        <div class="creator-form-grid guitar-grid">
-          <label class="field"><span>Nom</span><input id="guitar-name" type="text" maxlength="64" value="Riff guitare"></label>
-          <label class="field"><span>Son</span><select id="guitar-tone"><option value="heavy">Heavy (distorsion)</option><option value="clean">Clean (clair)</option></select></label>
-          <label class="field"><span>Accordage</span><select id="guitar-tuning">
-            <option value="drop C">Drop C</option>
-            <option value="drop D">Drop D</option>
-            <option value="standard E">Standard E</option>
-            <option value="drop B">Drop B</option>
-            <option value="drop A">Drop A</option>
-            <option value="drop G">Drop G</option>
-            <option value="drop F#">Drop F#</option>
-          </select></label>
-          <label class="field"><span>BPM</span><input id="guitar-bpm" type="number" min="40" max="240" step="1" value="120"></label>
-        </div>
-        <div class="dsp-grid guitar-sliders">
-          <label class="slider-field" for="guitar-gain"><span>Gain ampli</span><output id="guitar-gain-val">7,0</output><input id="guitar-gain" type="range" min="1" max="10" step="0.5" value="7"></label>
-          <label class="slider-field" for="guitar-feel"><span>Feel (jeu humain)</span><output id="guitar-feel-val">72 %</output><input id="guitar-feel" type="range" min="0" max="1" step="0.02" value="0.72"></label>
-          <label class="slider-field" for="guitar-body"><span>Body (résonance grave)</span><output id="guitar-body-val">25 %</output><input id="guitar-body" type="range" min="0" max="1" step="0.02" value="0.25"></label>
-          <label class="field compact-field">
-            <span>Graine</span>
-            <div class="input-with-btn">
-              <input id="guitar-seed" type="number" min="0" max="4294967295" step="1" value="42">
-              <button id="guitar-seed-rand" type="button" class="icon-mini" title="Graine aléatoire" aria-label="Graine aléatoire">↻</button>
-            </div>
-          </label>
-        </div>
-        <div class="guitar-presets-bar">
-          <span class="caption">Exemples</span>
-          <button type="button" class="chip-btn" data-guitar-tpl="chug">Drop C Heavy</button>
-          <button type="button" class="chip-btn" data-guitar-tpl="groove">Groove Palm-Mute</button>
-          <button type="button" class="chip-btn" data-guitar-tpl="arpeggio">Arpège Clean</button>
-        </div>
-        <label class="field" for="guitar-bars">
-          <span>Partition · 1 à 8 mesures (12, 16 ou 24 cellules par ligne)</span>
-          <textarea id="guitar-bars" class="score-input" rows="4" spellcheck="false"></textarea>
-        </label>
-        <label class="inline-check guitar-right-toggle"><input id="guitar-dual" type="checkbox"> Piste droite séparée (double-tracking stéréo)</label>
-        <label class="field" id="guitar-right-wrap" for="guitar-right-bars" hidden>
-          <span>Partition droite (même nombre de mesures)</span>
-          <textarea id="guitar-right-bars" class="score-input" rows="3" spellcheck="false"></textarea>
-        </label>
-        <p class="preset-desc">Notation : <code>m0</code> palm mute · <code>mp0</code> quinte étouffée · <code>n3</code> note · <code>p3</code> power chord · <code>n7@2&gt;10</code> glissando corde 2 · <code>h5</code> harmonique · <code>r</code> scrape · <code>x</code> étouffé · <code>.</code> silence · <code>-</code> tenue · <code>!</code>/<code>?</code> accent/ghost · <code>~</code> laisser sonner</p>
-        <p id="guitar-error" class="error" role="alert"></p>
-        <div class="dialog-actions">
-          <button id="guitar-preview" type="button" aria-pressed="false">Écouter l’aperçu</button>
-          <button id="guitar-save" class="primary" type="button">Créer la piste</button>
         </div>
       </div>
     </dialog>

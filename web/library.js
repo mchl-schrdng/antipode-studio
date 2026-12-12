@@ -23,7 +23,7 @@ export function createLibrary({ catalogue, refresh, sourceForPreset, add, auditi
     items = kind === 'wav'
       ? sounds.map(sound => ({
         key: sound.path, name: sound.name, detail: sound.path,
-        type: sound.hasRecipe ? 'WAV + recette' : sound.hasGuitarScore ? 'WAV + guitare' : 'WAV',
+        type: sound.hasRecipe ? 'WAV + recette' : 'WAV',
         source: { kind, path: sound.path },
       }))
       : presets.map(preset => ({

@@ -39,8 +39,6 @@ try:
 except ImportError:
     HAS_LAYER_AUTOMATION = False
 
-HAS_GUITAR = hasattr(AudioEngine, "render_guitar_riff")
-
 
 WEB = Path(__file__).resolve().parent / "web"
 STATIC = {
@@ -372,14 +370,6 @@ def list_sounds():
                 continue
             if S_ISREG(info.st_mode) and 44 <= info.st_size <= MAX_WAV_BYTES:
                 sound = {"path": relative, "name": path.stem, "hasRecipe": _recipe_path(root, path) is not None}
-                score_path = path.with_suffix(".score.json")
-                if HAS_GUITAR and score_path.name in adjacent_files:
-                    try:
-                        score_info = score_path.lstat()
-                        if S_ISREG(score_info.st_mode) and 0 < score_info.st_size <= MAX_RECIPE_BYTES:
-                            sound["hasGuitarScore"] = True
-                    except FileNotFoundError:
-                        pass
                 curves = path.with_suffix(".void-curves.json")
                 if curves.name in adjacent_files:
                     try:
@@ -729,48 +719,10 @@ def render_recipe_save(payload):
     return {"path": output_name, "name": Path(output_name).stem, "hasRecipe": True, "analysis": analysis}
 
 
-def read_sound_score(relative):
-    _check(HAS_GUITAR, "Le moteur guitare n’est pas activé dans cet environnement Antipode.")
-    wav = _sound_path(relative)
-    if not wav.is_file():
-        raise FileNotFoundError("Son introuvable.")
-    root = sounds_dir()
-    score_path = wav.with_suffix(".score.json")
-    if not score_path.is_file() or score_path.is_symlink():
-        raise FileNotFoundError("Partition guitare associée introuvable.")
-    return _read_sidecar(root, score_path)
-
-
-def render_guitar_preview(payload):
-    _check(HAS_GUITAR, "Le moteur guitare n’est pas activé dans cet environnement Antipode.")
-    _fields(payload, "score", "la partition guitare")
-    score = payload["score"]
-    _check(isinstance(score, dict), "La partition guitare doit être un objet JSON.")
-    with RENDER_SLOTS, TemporaryDirectory(prefix="antipode-guitar-") as directory:
-        engine = AudioEngine(directory)
-        wav = engine.render_guitar_riff(score, "riff.wav")
-        return Path(wav["path"]).read_bytes()
-
-
-def render_guitar_save(payload):
-    _check(HAS_GUITAR, "Le moteur guitare n’est pas activé dans cet environnement Antipode.")
-    _fields(payload, "score", "la sauvegarde guitare", "name")
-    score = payload["score"]
-    _check(isinstance(score, dict), "La partition guitare doit être un objet JSON.")
-    output_name = _unique_audio_name(payload.get("name") or "riff-guitare")
-    root = sounds_dir()
-    with RENDER_SLOTS:
-        analysis = AudioEngine(root).render_guitar_riff(score, output_name)
-    sidecar = (root / output_name).with_suffix(".score.json")
-    _write_sidecar_json(sidecar, score)
-    return {"path": output_name, "name": Path(output_name).stem, "hasRecipe": False, "hasGuitarScore": True, "analysis": analysis}
-
-
 def _engine_capabilities():
     return {
         "materials": list(MATERIALS),
         "layerAutomation": HAS_LAYER_AUTOMATION,
-        "guitar": HAS_GUITAR,
         "maxTracks": MAX_TRACKS,
         "maxBars": MAX_BARS,
     }
@@ -861,14 +813,11 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._json(200, {"projects": list_projects()})
         elif path.startswith("/api/projects/"):
             self._json(200, read_project(path.removeprefix("/api/projects/")))
-        elif path in ("/api/sound", "/api/sound-recipe", "/api/sound-score"):
+        elif path in ("/api/sound", "/api/sound-recipe"):
             query = parse_qs(target.query).get("path", [])
             _check(len(query) == 1, "Un chemin WAV est requis.")
             if path == "/api/sound-recipe":
                 self._json(200, read_sound_recipe(query[0]))
-                return
-            if path == "/api/sound-score":
-                self._json(200, read_sound_score(query[0]))
                 return
             sound = _sound_path(query[0])
             if not sound.is_file():
@@ -899,10 +848,6 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send(200, process_wav_preview(self._read_json(MAX_RECIPE_BYTES)), "audio/wav")
         elif target.path == "/api/process-apply":
             self._json(201, process_wav_save(self._read_json(MAX_RECIPE_BYTES)))
-        elif target.path == "/api/guitar-preview":
-            self._send(200, render_guitar_preview(self._read_json(MAX_RECIPE_BYTES)), "audio/wav")
-        elif target.path == "/api/guitar-save":
-            self._json(201, render_guitar_save(self._read_json(MAX_RECIPE_BYTES)))
         else:
             raise RequestError(404, "Adresse introuvable.")
 
