@@ -2,15 +2,19 @@ import {freezeSeed} from './grains.js';
 
 const SAMPLE_RATE = 48000;
 const FADE = 0.006;
-const NORMAL_LEVEL = 0.25;
+const NORMAL_LEVEL = 0.78;
 const LOOKAHEAD = 0.3;
 const reversedBuffers = new WeakMap();
 
-// Fourfold headroom keeps the limiter's soft knee usable on hot inputs.
+// Soft ceiling curve mapped over [-2.0, +2.0] via a 0.5x pre-scale:
+// strictly linear (zero distortion) up to 0.78 (-2.16 dBFS), then C1-smooth tanh to 0.92 (-0.72 dBFS).
+const LIMITER_PRESCALE = 0.5;
 const limitingCurve = Float32Array.from({length: 4097}, (_, index) => {
-  const sample = (index / 2048 - 1) * 3.2;
+  const sample = (index / 2048 - 1) / LIMITER_PRESCALE;
   const magnitude = Math.abs(sample);
-  return magnitude <= 0.72 ? sample : Math.sign(sample) * (0.72 + 0.23 * -Math.expm1((0.72 - magnitude) / 0.23));
+  const knee = 0.78;
+  const span = 0.14;
+  return magnitude <= knee ? sample : Math.sign(sample) * (knee + span * Math.tanh((magnitude - knee) / span));
 });
 
 export function barSeconds(project) {
@@ -74,8 +78,13 @@ function roomImpulse(context) {
   return impulse;
 }
 
+export function effectDefault(name) {
+  return name === 'volume' ? 1 : 0;
+}
+
 function hasEffect(fx, name) {
-  return Boolean(fx?.[name] || fx?.automation?.[name]?.some(point => point.value !== 0));
+  const base = effectDefault(name);
+  return Boolean((fx?.[name] ?? base) !== base || fx?.automation?.[name]?.some(point => point.value !== base));
 }
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -217,9 +226,17 @@ function prepareFx(nodes, fx, beatSeconds, now) {
     nodes.room = context.createConvolver();
     nodes.room.normalize = false;
     nodes.room.buffer = roomImpulse(context);
+    const roomHpf = context.createBiquadFilter();
+    roomHpf.type = 'highpass';
+    roomHpf.frequency.value = 210;
+    roomHpf.Q.value = 0.707;
+    const roomLpf = context.createBiquadFilter();
+    roomLpf.type = 'lowpass';
+    roomLpf.frequency.value = 6200;
+    roomLpf.Q.value = 0.707;
     const wet = context.createGain();
     wet.gain.value = 0;
-    nodes.send.connect(nodes.room).connect(wet).connect(nodes.gain);
+    nodes.send.connect(nodes.room).connect(roomHpf).connect(roomLpf).connect(wet).connect(nodes.gain);
     nodes.fxParams.space = wet.gain;
   }
   nodes.fx = fx;
@@ -227,7 +244,7 @@ function prepareFx(nodes, fx, beatSeconds, now) {
 }
 
 export function effectAt(fx, name, beat) {
-  let previousBeat = 0, value = fx?.[name] ?? 0;
+  let previousBeat = 0, value = fx?.[name] ?? effectDefault(name);
   for (const point of fx?.automation?.[name] ?? []) {
     if (point.beat > beat) return value + (point.value - value) * (beat - previousBeat) / (point.beat - previousBeat);
     previousBeat = point.beat;
@@ -265,6 +282,7 @@ function createMasterChain(context, destination, enabled) {
   const input = context.createGain();
   if (typeof context.createBiquadFilter !== 'function'
     || typeof context.createChannelSplitter !== 'function'
+    || typeof context.createChannelMerger !== 'function'
     || typeof context.createDynamicsCompressor !== 'function') {
     input.connect(destination);
     return { input, dry: null, wet: null };
@@ -274,40 +292,51 @@ function createMasterChain(context, destination, enabled) {
   dry.gain.value = enabled ? 0 : 1;
   wet.gain.value = enabled ? 1 : 0;
 
-  // Subsonic clean-up + mono sub below 150 Hz + surgical EQ + gentle glue.
+  // Subsonic clean-up (28 Hz) + true phase-coherent Mid/Side mono-sub below 150 Hz.
   const hpf = context.createBiquadFilter();
   hpf.type = 'highpass';
-  hpf.frequency.value = 30;
+  hpf.frequency.value = 28;
   hpf.Q.value = 0.707;
 
   const split = context.createChannelSplitter(2);
   const merge = context.createChannelMerger(2);
-  const monoSum = context.createGain();
-  monoSum.gain.value = 0.5;
-  for (let ch = 0; ch < 2; ch++) {
-    const low = context.createBiquadFilter();
-    low.type = 'lowpass';
-    low.frequency.value = 150;
-    low.Q.value = 0.707;
-    const high = context.createBiquadFilter();
-    high.type = 'highpass';
-    high.frequency.value = 150;
-    high.Q.value = 0.707;
-    split.connect(low, ch);
-    low.connect(monoSum);
-    split.connect(high, ch);
-    high.connect(merge, 0, ch);
-  }
-  monoSum.connect(merge, 0, 0);
-  monoSum.connect(merge, 0, 1);
+  const mid = context.createGain();
+  mid.gain.value = 0.5;
+  const sideSum = context.createGain();
+  sideSum.gain.value = 0.5;
+  const invR = context.createGain();
+  invR.gain.value = -1;
+  const sideHpf = context.createBiquadFilter();
+  sideHpf.type = 'highpass';
+  sideHpf.frequency.value = 150;
+  sideHpf.Q.value = 0.707;
+  const sideInv = context.createGain();
+  sideInv.gain.value = -1;
+  const outL = context.createGain();
+  const outR = context.createGain();
 
+  split.connect(mid, 0);
+  split.connect(mid, 1);
+  split.connect(sideSum, 0);
+  split.connect(invR, 1);
+  invR.connect(sideSum);
+  sideSum.connect(sideHpf);
+
+  mid.connect(outL);
+  sideHpf.connect(outL);
+  mid.connect(outR);
+  sideHpf.connect(sideInv).connect(outR);
+  outL.connect(merge, 0, 0);
+  outR.connect(merge, 0, 1);
+
+  // Balanced, silky mastering EQ: cleans mud without hyping harsh upper-mids.
   const eqSpecs = [
-    ['lowshelf', 95, -2.5, 0.7],
-    ['peaking', 165, -2.5, 1.1],
-    ['peaking', 330, -2.8, 1.2],
-    ['peaking', 1200, 2.0, 0.8],
-    ['peaking', 3600, 3.0, 0.7],
-    ['highshelf', 10000, 2.2, 0.7],
+    ['lowshelf', 85, -1.2, 0.7],
+    ['peaking', 175, -1.5, 1.1],
+    ['peaking', 330, -1.8, 1.2],
+    ['peaking', 1400, 0.8, 0.8],
+    ['peaking', 3200, -0.6, 1.0],
+    ['highshelf', 9500, 0.9, 0.7],
   ];
   let tail = merge;
   for (const [type, freq, gain, q] of eqSpecs) {
@@ -320,14 +349,15 @@ function createMasterChain(context, destination, enabled) {
     tail = node;
   }
 
+  // Gentle glue bus compensated for WebAudio DynamicsCompressorNode internal auto-makeup.
   const comp = context.createDynamicsCompressor();
-  comp.threshold.value = -18;
-  comp.knee.value = 12;
-  comp.ratio.value = 2;
-  comp.attack.value = 0.025;
-  comp.release.value = 0.14;
+  comp.threshold.value = -14;
+  comp.knee.value = 14;
+  comp.ratio.value = 1.8;
+  comp.attack.value = 0.03;
+  comp.release.value = 0.18;
   const makeup = context.createGain();
-  makeup.gain.value = 1.33;
+  makeup.gain.value = 0.80;
 
   input.connect(dry).connect(destination);
   input.connect(hpf).connect(split);
@@ -337,10 +367,30 @@ function createMasterChain(context, destination, enabled) {
 
 function makeMix(context, project, buffers, live = false, masterEnabled = false) {
   const level = context.createGain();
+  const preLimiter = context.createGain();
   const limiter = context.createWaveShaper();
   level.gain.value = NORMAL_LEVEL;
+  preLimiter.gain.value = LIMITER_PRESCALE;
   limiter.curve = limitingCurve;
-  const master = createMasterChain(context, limiter, masterEnabled);
+  limiter.oversample = '4x';
+
+  // Fast transparent peak guard before the 4x-oversampled soft ceiling prevents buzz on hot climaxes.
+  let limiterEntry = preLimiter;
+  if (typeof context.createDynamicsCompressor === 'function') {
+    const guard = context.createDynamicsCompressor();
+    guard.threshold.value = -2.2;
+    guard.knee.value = 2.0;
+    guard.ratio.value = 16;
+    guard.attack.value = 0.002;
+    guard.release.value = 0.12;
+    const guardTrim = context.createGain();
+    guardTrim.gain.value = 0.92;
+    guard.connect(guardTrim).connect(preLimiter);
+    limiterEntry = guard;
+  }
+  preLimiter.connect(limiter);
+
+  const master = createMasterChain(context, limiterEntry, masterEnabled);
   level.connect(master.input);
   let analyser = null;
   if (live && typeof context.createAnalyser === 'function') {
@@ -361,10 +411,12 @@ function makeMix(context, project, buffers, live = false, masterEnabled = false)
     const filter = context.createBiquadFilter();
     const pan = context.createStereoPanner();
     const gain = context.createGain();
+    const volumeGain = context.createGain();
+    volumeGain.gain.value = 1;
     filter.type = "lowpass";
     filter.Q.value = 0;
     filter.connect(pan);
-    gain.connect(level);
+    gain.connect(volumeGain).connect(level);
     const channels = source.numberOfChannels;
     // Before pitch and pan, the hold can capture native channels and its frozen note stays playable.
     const liveHistory = workletsReady.has(context) && (live || hasEffect(track.fx, 'freeze'));
@@ -375,7 +427,7 @@ function makeMix(context, project, buffers, live = false, masterEnabled = false)
     input.connect(filter);
     const send = context.createGain();
     pan.connect(send).connect(gain);
-    const nodes = {input, hold, filter, pan, send, gain, channels, fxParams: {}};
+    const nodes = {input, hold, filter, pan, send, gain, volumeGain, channels, fxParams: {volume: volumeGain.gain}};
     if (hold) nodes.fxParams.freeze = hold.parameters.get('freeze');
     prepareFx(nodes, track.fx, bar / 4);
     tracks.set(track.id, nodes);
@@ -631,6 +683,7 @@ export class StudioAudio {
         nodes.texture?.disconnect();
         nodes.input.disconnect();
         nodes.pan.disconnect();
+        nodes.volumeGain?.disconnect();
         nodes.room?.disconnect();
       }
     }, 30);

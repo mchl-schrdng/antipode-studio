@@ -35,6 +35,7 @@ class AutomationPoint(TypedDict):
 
 @with_config(ConfigDict(extra="forbid", strict=True))
 class EffectAutomation(TypedDict, total=False):
+    volume: list[AutomationPoint]
     pitch: list[AutomationPoint]
     delay: list[AutomationPoint]
     space: list[AutomationPoint]
@@ -49,6 +50,7 @@ class EffectAutomation(TypedDict, total=False):
 
 @with_config(ConfigDict(extra="forbid", strict=True))
 class TrackEffects(TypedDict, total=False):
+    volume: float
     pitch: float
     delay: float
     space: float
@@ -117,9 +119,10 @@ def update_studio_project(project_id: str, revision: int, title: str, bpm: float
 
 
 def update_studio_track_effects(project_id: str, revision: int, track_id: str, fx: TrackEffects) -> dict[str, object]:
-    """Patch one track at its current project revision. Pitch is -12..12 semitones. Delay, space, phaser, filter, freeze, cloud, resonator, flanger and dub use 0..1. cloud stretches the track into a continuous granular cloud; cloudSize (0.015..0.5 s), cloudDensity (2..48 grains/s), cloudSpray (0..1) and cloudJitter (0..12 semitones) shape its grains. Set resonatorRoot and resonatorChord to retune the resonator (default D minor). dub sends audio into a filtered tempo-synced stereo echo. delayBeats is 0.25, 0.5, 0.75, 1, 1.5 or 2. Feedback is 0..0.85.
+    """Patch one track at its current project revision. Volume is 0..1 (default 1, post-fader song-timeline gain multiplier for fades, swells and dips). Pitch is -12..12 semitones. Delay, space, phaser, filter, freeze, cloud, resonator, flanger and dub use 0..1 (default 0). cloud stretches the track into a continuous granular cloud; cloudSize (0.015..0.5 s), cloudDensity (2..48 grains/s), cloudSpray (0..1) and cloudJitter (0..12 semitones) shape its grains. Set resonatorRoot and resonatorChord to retune the resonator (default D minor). dub sends audio into a filtered tempo-synced stereo echo. delayBeats is 0.25, 0.5, 0.75, 1, 1.5 or 2. Feedback is 0..0.85.
 
-    An automation lane is replaced only when supplied. Send [] to clear it. Points use absolute quarter-note beats from the start of the song (0..512, 4 per bar, seconds * BPM / 60). Values ramp linearly from the base setting at beat 0, unless a beat-0 point overrides it, then hold after the final point.
+    An automation lane is replaced only when supplied. Send [] to clear it. Points use absolute quarter-note beats from the start of the song (0..1024, 4 per bar, seconds * BPM / 60). Values ramp linearly from the base setting at beat 0, unless a beat-0 point overrides it, then hold after the final point.
+    Example volume fade-in and fade-out: {"automation":{"volume":[{"beat":0,"value":0},{"beat":16,"value":1},{"beat":112,"value":1},{"beat":128,"value":0}]}}.
     Example pitch rise and fall: {"automation":{"pitch":[{"beat":0,"value":0},{"beat":8,"value":5},{"beat":16,"value":0}]}}.
     """
     return update_track_effects(project_id, revision, track_id, fx)
@@ -148,7 +151,7 @@ def main():
             "loopBars (whole bars, 1–256), starts (zero-based bar indexes divisible by loopBars), "
             "gainDb (-36 to 6), pan (-1 to 1), cutoff (80 to 20000 Hz), offset (source start in seconds, 0 to 300), "
             "reverse (boolean), muted (boolean). A shorter source leaves silence within its clip. "
-            "Track fx is optional. Pitch defaults to 0 semitones. Delay, space, phaser, filter, freeze, resonator, flanger and dub default to 0. "
+            "Track fx is optional. Volume defaults to 1 (0..1 post-fader automation multiplier). Pitch defaults to 0 semitones. Delay, space, phaser, filter, freeze, cloud, resonator, flanger and dub default to 0. "
             "delayBeats defaults to .75 and feedback to .35. "
             "Use update_studio_track_effects to change static effects and draw song-time automation without rewriting the arrangement. "
             "To keep an existing recording, use its WAV path. To edit synthesis, use an inline recipe with its complete layers and effects. "

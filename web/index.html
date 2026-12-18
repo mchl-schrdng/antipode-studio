@@ -171,6 +171,7 @@
                 <button id="reverse" type="button" aria-pressed="false" title="Jouer le son à l’envers">Inverser</button>
                 <button id="mute" type="button" aria-pressed="false" title="Couper le son de la piste (M)">Muet</button>
                 <button id="solo" type="button" aria-pressed="false" title="Écouter cette piste seule dans le mix (S)">Solo</button>
+                <button id="mix-volume-curve" type="button" aria-pressed="false" title="Ouvrir la courbe Volume sur la timeline">Courbe Vol.</button>
               </div>
             </div>
             <div class="sound-controls">
@@ -183,6 +184,18 @@
 
           <div id="effects-panel" role="tabpanel" aria-labelledby="effects-tab" hidden>
             <span class="visually-hidden" id="fx-knob-help">Glisser vers le haut pour augmenter ou vers le bas pour diminuer. Maintenir Maj pour un réglage fin. Double-clic pour réinitialiser. Les flèches du clavier ajustent la valeur.</span>
+            <div class="fx-volume-bar" role="group" aria-label="Courbe Volume de la piste">
+              <label class="fx-knob-field fx-volume-knob" for="fx-volume" title="Multiplicateur de niveau post-fader (0 à 100 %) · Double-clic pour 100 %">
+                <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-volume" type="range" data-fx="volume" min="0" max="100" step="1" value="100" aria-label="Volume" aria-describedby="fx-knob-help"></span>
+                <span class="fx-knob-label">Volume</span><output id="fx-volume-value" for="fx-volume" aria-live="off"></output>
+              </label>
+              <div class="fx-volume-presets" role="group" aria-label="Courbes de volume rapides">
+                <span class="caption">Courbe timeline</span>
+                <button type="button" class="chip-btn" data-volume-preset="fade-in" title="Placer un fondu d’entrée progressif de 0 % à 100 %">Fondu entrée</button>
+                <button type="button" class="chip-btn" data-volume-preset="fade-out" title="Placer un fondu de sortie progressif de 100 % à 0 %">Fondu sortie</button>
+                <button type="button" class="chip-btn" data-volume-preset="swell" title="Placer une respiration 0 % → 100 % → 0 % sur la piste">Respiration</button>
+              </div>
+            </div>
             <div class="fx-controls" role="group" aria-label="Effets de la piste">
               <label class="fx-knob-field" for="fx-pitch" title="Glisser verticalement · Maj fin · Double-clic reset">
                 <span class="fx-knob"><span class="fx-knob-body" aria-hidden="true"></span><input id="fx-pitch" type="range" data-fx="pitch" min="-12" max="12" step="0.1" value="0" aria-label="Pitch" aria-describedby="fx-knob-help"></span>
@@ -294,18 +307,36 @@
                   <button type="button" class="chip-btn" data-wav-preset="velvet">Velours sombre</button>
                   <button type="button" class="chip-btn" data-wav-preset="air">Air &amp; Clarté</button>
                   <button type="button" class="chip-btn" data-wav-preset="reverse">Inverser + Fondu</button>
+                  <button type="button" class="chip-btn is-accent" data-wav-preset="paulstretch" title="Étirer 4× en Paulstretch + pente douce + attaque lente">Paulstretch ×4</button>
+                  <button type="button" class="chip-btn is-accent" data-wav-preset="halo" title="Halo cathédrale 8× (chœur, cordes, cuivres) + attaque lente">Halo ×8</button>
+                  <button type="button" class="chip-btn" data-wav-preset="slow-attack" title="Sculpture douce + attaque exponentielle lente">Attaque lente</button>
                 </div>
                 <div class="dsp-grid">
+                  <label class="slider-field" for="proc-stretch" title="Étirer le temps par Paulstretch spectral (1× = désactivé) · Double-clic reset"><span>Paulstretch</span><output id="proc-stretch-val">Off</output><input id="proc-stretch" type="range" min="1" max="24" step="0.5" value="1" data-default="1"></label>
+                  <label class="slider-field" for="proc-stretch-window" title="Taille de fenêtre FFT Paulstretch (plus longue = halo plus lisse) · Double-clic reset"><span>Fenêtre stretch</span><output id="proc-stretch-window-val">0,25 s</output><input id="proc-stretch-window" type="range" min="0.05" max="2" step="0.05" value="0.25" data-default="0.25" disabled></label>
                   <label class="slider-field" for="proc-highpass"><span>Coupe-bas</span><output id="proc-highpass-val">0 Hz</output><input id="proc-highpass" type="range" min="0" max="10000" step="10" value="0" data-default="0"></label>
                   <label class="slider-field" for="proc-lowpass"><span>Coupe-haut</span><output id="proc-lowpass-val">20 kHz</output><input id="proc-lowpass" type="range" min="20" max="20000" step="10" value="20000" data-default="20000"></label>
+                  <label class="slider-field" for="proc-tilt" title="Sculpture spectrale globale autour de 1 kHz (négatif = velours sombre, positif = air brillant) · Double-clic reset"><span>Pente spectrale</span><output id="proc-tilt-val">0 dB</output><input id="proc-tilt" type="range" min="-12" max="12" step="0.5" value="0" data-default="0"></label>
                   <label class="slider-field" for="proc-gain"><span>Gain</span><output id="proc-gain-val">0 dB</output><input id="proc-gain" type="range" min="-36" max="24" step="0.5" value="0" data-default="0"></label>
                   <label class="slider-field" for="proc-norm-db">
                     <span class="inline-check"><input id="proc-norm-on" type="checkbox"> Normaliser</span>
                     <output id="proc-norm-val">Off</output>
                     <input id="proc-norm-db" type="range" min="-24" max="-1" step="0.5" value="-3" data-default="-3" disabled>
                   </label>
-                  <label class="field"><span>Fade in (s)</span><input id="proc-fade-in" type="number" min="0" max="30" step="0.01" value="0"></label>
-                  <label class="field"><span>Fade out (s)</span><input id="proc-fade-out" type="number" min="0" max="30" step="0.01" value="0"></label>
+                  <label class="field compact-field">
+                    <span>Graine stretch</span>
+                    <div class="input-with-btn">
+                      <input id="proc-seed" type="number" min="0" max="4294967295" step="1" value="0" disabled>
+                      <button id="proc-seed-rand" type="button" class="icon-mini" title="Nouvelle texture de phase aléatoire" aria-label="Graine aléatoire" disabled>↻</button>
+                    </div>
+                  </label>
+                  <label class="field"><span>Fade in (s)</span><input id="proc-fade-in" type="number" min="0" max="300" step="0.05" value="0"></label>
+                  <label class="field"><span>Fade out (s)</span><input id="proc-fade-out" type="number" min="0" max="300" step="0.05" value="0"></label>
+                  <label class="field"><span>Courbe fondus</span><select id="proc-fade-curve">
+                    <option value="linear">Linéaire</option>
+                    <option value="cosine">Cosinus (doux)</option>
+                    <option value="exponential">Attaque lente</option>
+                  </select></label>
                 </div>
                 <div class="proc-footer">
                   <label class="inline-check"><input id="proc-reverse" type="checkbox"> Inverser le WAV</label>

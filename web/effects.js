@@ -6,6 +6,10 @@ const LEFT = 35;
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 const round = n => Math.round(n * 10000) / 10000;
 
+export function defaultForLane(key) {
+  return key === 'volume' ? 1 : 0;
+}
+
 export function curveValue(base, points, beat) {
   let previous = { beat: 0, value: base };
   for (const point of points) {
@@ -46,11 +50,11 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
       max: Number(input.max) / scale, step: Number(input.step), scale}];
   }));
   const pointControls = [...document.querySelectorAll('.fx-point-tool')];
-  let lane = 'pitch', track, selected, armed = false, drag, knobInUse, sliderInUse = false, serial = 0, lastBeat = 0;
+  let lane = 'volume', track, selected, armed = false, drag, knobInUse, sliderInUse = false, serial = 0, lastBeat = 0;
   const spec = () => ranges[lane];
   const endBeat = () => projectBars() * 4;
   const points = () => track?.fx?.automation?.[lane] ?? [];
-  const base = () => track?.fx?.[lane] ?? 0;
+  const base = () => track?.fx?.[lane] ?? defaultForLane(lane);
   const asDisplay = value => round(value * spec().scale);
   const display = value => {
     const n = asDisplay(value);
@@ -120,24 +124,25 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
       {beat: 0, value: curveValue(base(), all, 0)}, ...visible,
       {beat: end, value: curveValue(base(), all, end)},
     ];
+    const isVol = lane === 'volume';
     ctx.beginPath();
     envelope.forEach((p, i) => i ? ctx.lineTo(x(p.beat), y(p.value)) : ctx.moveTo(x(p.beat), y(p.value)));
     ctx.lineWidth = 1.7;
-    ctx.strokeStyle = '#f04a36';
+    ctx.strokeStyle = isVol ? '#e9c97b' : '#f04a36';
     ctx.setLineDash(all.length ? [] : [4, 4]);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.lineTo(x(end), height);
     ctx.lineTo(x(0), height);
     ctx.closePath();
-    ctx.fillStyle = '#eb362018';
+    ctx.fillStyle = isVol ? '#e9c97b1c' : '#eb362018';
     ctx.fill();
     for (const point of visible) {
       ctx.beginPath();
       ctx.arc(x(point.beat), y(point.value), point === selected ? 4.5 : 3.5, 0, 2 * Math.PI);
-      ctx.fillStyle = point === selected ? '#ffd4cc' : '#eb4b36';
+      ctx.fillStyle = point === selected ? (isVol ? '#fff3cc' : '#ffd4cc') : (isVol ? '#e9c97b' : '#eb4b36');
       ctx.fill();
-      ctx.strokeStyle = '#2a1412';
+      ctx.strokeStyle = isVol ? '#2d2410' : '#2a1412';
       ctx.stroke();
     }
   }
@@ -156,7 +161,7 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     if ($('fx-current').textContent !== readout) $('fx-current').textContent = readout;
     for (const input of lanes) {
       if (knobInUse === input) continue;
-      const key = input.dataset.fx, initial = track.fx?.[key] ?? 0;
+      const key = input.dataset.fx, initial = track.fx?.[key] ?? defaultForLane(key);
       const amount = running ? curveValue(initial, track.fx?.automation?.[key] ?? [], lastBeat) : initial;
       const step = ranges[key].step;
       const shown = round(Math.round(amount * ranges[key].scale / step) * step);
@@ -180,8 +185,9 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     if (!all.includes(selected)) selected = all[0];
     for (const input of lanes) {
       const key = input.dataset.fx;
+      const def = defaultForLane(key);
       const field = input.closest('label');
-      const hasVal = Math.abs(track.fx?.[key] ?? 0) > 1e-4;
+      const hasVal = Math.abs((track.fx?.[key] ?? def) - def) > 1e-4;
       const hasAuto = Boolean(track.fx?.automation?.[key]?.length);
       field.classList.toggle('is-current', key === lane);
       field.classList.toggle('is-active', hasVal);
@@ -190,8 +196,8 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     const fxBadge = $('effects-badge');
     if (fxBadge) {
       const activeCount = lanes.filter(input => {
-        const key = input.dataset.fx;
-        return Math.abs(track.fx?.[key] ?? 0) > 1e-4 || Boolean(track.fx?.automation?.[key]?.length);
+        const key = input.dataset.fx, def = defaultForLane(key);
+        return Math.abs((track.fx?.[key] ?? def) - def) > 1e-4 || Boolean(track.fx?.automation?.[key]?.length);
       }).length;
       fxBadge.textContent = String(activeCount);
       fxBadge.hidden = !activeCount;
@@ -233,8 +239,8 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
       $('fx-point').value = String(all.indexOf(selected));
       $('fx-measure').value = String(Math.floor(selected.beat / 4) + 1);
       $('fx-beat').value = String(round(selected.beat % 4 + 1));
-      $('fx-measure').max = 129;
-      $('fx-point-label').textContent = lane === 'pitch' ? 'Demi-tons' : 'Quantité (%)';
+      $('fx-measure').max = String(Math.max(257, Math.ceil(projectBars()) + 1));
+      $('fx-point-label').textContent = lane === 'pitch' ? 'Demi-tons' : lane === 'volume' ? 'Volume (%)' : 'Quantité (%)';
       $('fx-value').min = min * scale;
       $('fx-value').max = max * scale;
       $('fx-value').value = asDisplay(selected.value);
@@ -302,7 +308,7 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     dial.ondblclick = () => {
       if (!track) return;
       selectInput();
-      const resetVal = input.dataset.fx ? 0 : 35;
+      const resetVal = input.dataset.fx ? (input.dataset.fx === 'volume' ? 100 : 0) : 35;
       input.value = String(resetVal);
       input.dispatchEvent(new Event('input', {bubbles: true}));
       release();
@@ -425,6 +431,31 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     const arch = [{beat: 0, value: 0}, {beat: end / 2, value: 7}, {beat: end, value: 0}];
     changePoints(arch, arch[1]);
   };
+  for (const button of document.querySelectorAll('[data-volume-preset]')) {
+    button.onclick = () => {
+      if (!track) return;
+      selectLane('volume');
+      const end = endBeat();
+      const span = round(Math.min(16, Math.max(2, end * 0.25)));
+      const kind = button.dataset.volumePreset;
+      let pts;
+      if (kind === 'fade-in') {
+        pts = [{beat: 0, value: 0}, {beat: Math.min(end, span), value: 1}];
+      } else if (kind === 'fade-out') {
+        const startFade = round(Math.max(0, end - span));
+        pts = startFade > 0
+          ? [{beat: 0, value: 1}, {beat: startFade, value: 1}, {beat: end, value: 0}]
+          : [{beat: 0, value: 1}, {beat: end, value: 0}];
+      } else if (kind === 'swell') {
+        const rise = round(Math.max(1, end * 0.2));
+        const fall = round(Math.min(end - 1, end * 0.8));
+        pts = fall > rise
+          ? [{beat: 0, value: 0}, {beat: rise, value: 1}, {beat: fall, value: 1}, {beat: end, value: 0}]
+          : [{beat: 0, value: 0}, {beat: round(end / 2), value: 1}, {beat: end, value: 0}];
+      }
+      if (pts) changePoints(pts, pts[pts.length - 1], 'fx-vol-preset-' + ++serial);
+    };
+  }
   $('fx-clear').onclick = () => { changePoints([], null); };
   $('fx-remove').onclick = () => {
     const list = points().filter(p => p !== selected);
@@ -452,7 +483,7 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     const measure = $('fx-measure').valueAsNumber, tick = $('fx-beat').valueAsNumber;
     const value = $('fx-value').valueAsNumber / spec().scale;
     const beat = round((measure - 1) * 4 + tick - 1);
-    if (!Number.isInteger(measure) || measure < 1 || !Number.isFinite(tick) || tick < 1 || tick >= 5 || beat > 512 ||
+    if (!Number.isInteger(measure) || measure < 1 || !Number.isFinite(tick) || tick < 1 || tick >= 5 || beat > 1024 ||
         !Number.isFinite(value) || value < spec().min || value > spec().max) {
       error('Vérifie la mesure, le temps et la valeur du point.');
       return;

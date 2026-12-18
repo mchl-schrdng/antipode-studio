@@ -526,9 +526,23 @@ function readCurvePoint(event) {
   tip.style.top = (event.clientY > tip.offsetHeight + 12 ? event.clientY - tip.offsetHeight - 8 : event.clientY + 12) + 'px';
 }
 
+function hasVolumeAutomation(track) {
+  return Boolean(track?.fx?.automation?.volume?.length) || (track?.fx?.volume !== undefined && track.fx.volume < 0.999);
+}
+
+function openVolumeCurve(track) {
+  selectTrack(track.id, selected === track.id ? selectedStart : null);
+  $('effects-tab').click();
+  renderEffects.selectLane('volume');
+  $('fx-volume')?.focus();
+}
+
 function updateTrackCurves(track, studioOnly = false) {
   const row = $('tracks').querySelector('.track[data-id="' + track.id + '"]');
   if (!row) return;
+  const volBtn = row.querySelector('.track-vol');
+  if (volBtn) volBtn.setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
+  if (track.id === selected) $('mix-volume-curve')?.setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
   const group = row.querySelector('.track-curves'), grid = row.querySelector('.track-grid');
   const focused = group.contains(document.activeElement) ? document.activeElement.dataset.laneKey : null;
   if (studioOnly) group.querySelectorAll('[data-source="studio"]').forEach(lane => lane.remove());
@@ -659,7 +673,16 @@ function renderTimeline() {
     soloBtn.setAttribute('aria-label', 'Solo · ' + track.name);
     soloBtn.setAttribute('aria-pressed', String(isSolo));
     soloBtn.addEventListener('click', event => { event.stopPropagation(); toggleSolo(track.id); });
-    quick.append(muteBtn, soloBtn);
+
+    const volBtn = document.createElement('button');
+    volBtn.type = 'button';
+    volBtn.className = 'track-quick-btn track-vol';
+    volBtn.textContent = 'V';
+    volBtn.title = 'Courbe Volume sur la timeline';
+    volBtn.setAttribute('aria-label', 'Courbe Volume · ' + track.name);
+    volBtn.setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
+    volBtn.addEventListener('click', event => { event.stopPropagation(); openVolumeCurve(track); });
+    quick.append(volBtn, muteBtn, soloBtn);
 
     label.addEventListener('dragstart', event => {
       if (event.target.closest('.track-quick')) { event.preventDefault(); return; }
@@ -870,6 +893,7 @@ function inspector() {
   $('reverse').setAttribute('aria-pressed', String(track.reverse));
   $('mute').setAttribute('aria-pressed', String(track.muted));
   $('solo')?.setAttribute('aria-pressed', String(soloTracks.has(track.id)));
+  $('mix-volume-curve')?.setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
   const trackIdx = project.tracks.indexOf(track);
   if ($('track-move-up')) $('track-move-up').disabled = trackIdx <= 0;
   if ($('track-move-down')) $('track-move-down').disabled = trackIdx < 0 || trackIdx >= project.tracks.length - 1;
@@ -1192,6 +1216,10 @@ function setup() {
   $('solo').addEventListener('click', () => {
     const track = activeTrack();
     if (track) toggleSolo(track.id);
+  });
+  $('mix-volume-curve')?.addEventListener('click', () => {
+    const track = activeTrack();
+    if (track) openVolumeCurve(track);
   });
   $('track-move-up').addEventListener('click', () => {
     const track = activeTrack();

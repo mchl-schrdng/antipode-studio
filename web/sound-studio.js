@@ -343,13 +343,19 @@ export function createSoundStudio({
   // ---- 3. WAV PROCESS_AUDIO PANEL ----
   function readProcessPayload(track) {
     const normOn = $('proc-norm-on').checked;
+    const stretch = Number($('proc-stretch').value) || 1;
     const payload = {
       source: track.source.path,
+      stretch,
+      stretch_window: Number($('proc-stretch-window').value) || 0.25,
+      seed: Math.max(0, Math.min(4294967295, Math.floor(Number($('proc-seed').value) || 0))),
       highpass_hz: Number($('proc-highpass').value),
       lowpass_hz: Number($('proc-lowpass').value),
+      spectral_tilt_db: Number($('proc-tilt').value) || 0,
       gain_db: Number($('proc-gain').value),
       fade_in: Number($('proc-fade-in').value) || 0,
       fade_out: Number($('proc-fade-out').value) || 0,
+      fade_curve: $('proc-fade-curve').value || 'linear',
       reverse: $('proc-reverse').checked,
       normalize_db: normOn ? Number($('proc-norm-db').value) : null,
     };
@@ -359,8 +365,17 @@ export function createSoundStudio({
   }
 
   function paintProcessValues() {
+    const stretch = Number($('proc-stretch').value) || 1;
+    const stretchOn = stretch > 1;
+    $('proc-stretch-val').textContent = stretchOn ? `${fmtNum.format(stretch)}×` : 'Off';
+    $('proc-stretch-window').disabled = !stretchOn;
+    $('proc-seed').disabled = !stretchOn;
+    $('proc-seed-rand').disabled = !stretchOn;
+    $('proc-stretch-window-val').textContent = `${fmtHzNum.format(Number($('proc-stretch-window').value))} s`;
     $('proc-highpass-val').textContent = fmtHz(Number($('proc-highpass').value));
     $('proc-lowpass-val').textContent = fmtHz(Number($('proc-lowpass').value));
+    const tilt = Number($('proc-tilt').value) || 0;
+    $('proc-tilt-val').textContent = `${tilt > 0 ? '+' : ''}${fmtNum.format(tilt)} dB`;
     const gain = Number($('proc-gain').value);
     $('proc-gain-val').textContent = `${gain > 0 ? '+' : ''}${fmtNum.format(gain)} dB`;
     const normOn = $('proc-norm-on').checked;
@@ -369,11 +384,16 @@ export function createSoundStudio({
   }
 
   function resetProcessForm() {
+    $('proc-stretch').value = '1';
+    $('proc-stretch-window').value = '0.25';
+    $('proc-seed').value = '0';
     $('proc-highpass').value = '0';
     $('proc-lowpass').value = '20000';
+    $('proc-tilt').value = '0';
     $('proc-gain').value = '0';
     $('proc-fade-in').value = '0';
     $('proc-fade-out').value = '0';
+    $('proc-fade-curve').value = 'linear';
     $('proc-norm-on').checked = false;
     $('proc-norm-db').value = '-3';
     $('proc-reverse').checked = false;
@@ -382,13 +402,16 @@ export function createSoundStudio({
     paintProcessValues();
   }
 
-  for (const id of ['proc-highpass', 'proc-lowpass', 'proc-gain', 'proc-norm-db']) {
+  for (const id of ['proc-stretch', 'proc-stretch-window', 'proc-highpass', 'proc-lowpass', 'proc-tilt', 'proc-gain', 'proc-norm-db']) {
     $(id).addEventListener('input', paintProcessValues);
     $(id).addEventListener('dblclick', () => {
       $(id).value = $(id).dataset.default;
       paintProcessValues();
     });
   }
+  $('proc-seed-rand').onclick = () => {
+    $('proc-seed').value = String(Math.floor(Math.random() * 999999) + 1);
+  };
   $('proc-norm-on').addEventListener('change', paintProcessValues);
   $('proc-reset').onclick = resetProcessForm;
 
@@ -457,23 +480,42 @@ export function createSoundStudio({
   $('proc-new-track').onclick = () => applyProcess(true);
 
   const WAV_PRESETS = {
-    sub:     { highpass: 28,  lowpass: 180,   gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    reverse: false },
-    velvet:  { highpass: 40,  lowpass: 2200,  gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    reverse: false },
-    air:     { highpass: 280, lowpass: 12000, gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    reverse: false },
-    reverse: { highpass: 0,   lowpass: 20000, gain: 0, norm: false, normDb: -3, fadeIn: 0.08, fadeOut: 0.15, reverse: true },
+    sub:           { stretch: 1, win: 0.25, tilt: 0,  highpass: 28,  lowpass: 180,   gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    curve: 'linear',      reverse: false },
+    velvet:        { stretch: 1, win: 0.25, tilt: -3, highpass: 40,  lowpass: 2200,  gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    curve: 'linear',      reverse: false },
+    air:           { stretch: 1, win: 0.25, tilt: 3,  highpass: 280, lowpass: 12000, gain: 0, norm: true,  normDb: -3, fadeIn: 0,    fadeOut: 0,    curve: 'linear',      reverse: false },
+    reverse:       { stretch: 1, win: 0.25, tilt: 0,  highpass: 0,   lowpass: 20000, gain: 0, norm: false, normDb: -3, fadeIn: 0.08, fadeOut: 0.15, curve: 'cosine',      reverse: true },
+    paulstretch:   { stretch: 4, win: 0.35, tilt: -3, highpass: 60,  lowpass: 8000,  gain: 0, norm: true,  normDb: -3, fadeIn: 1.5,  fadeOut: 2.0,  curve: 'exponential', reverse: false },
+    halo:          { stretch: 8, win: 0.60, tilt: -5, highpass: 70,  lowpass: 5500,  gain: 0, norm: true,  normDb: -4, fadeIn: 2.5,  fadeOut: 3.0,  curve: 'exponential', reverse: false },
+    'slow-attack': { stretch: 1, win: 0.25, tilt: -2, highpass: 40,  lowpass: 12000, gain: 0, norm: true,  normDb: -3, fadeIn: 2.0,  fadeOut: 2.0,  curve: 'exponential', reverse: false },
   };
   for (const btn of document.querySelectorAll('[data-wav-preset]')) {
     btn.onclick = () => {
       const p = WAV_PRESETS[btn.dataset.wavPreset];
       if (!p) return;
+      const track = activeTrack();
+      const buf = track ? getTrackBuffer(track.id) : null;
+      let stretch = p.stretch;
+      if (buf && buf.duration * stretch > 295) {
+        stretch = Math.max(1, Math.floor((295 / buf.duration) * 2) / 2);
+      }
+      let fadeIn = p.fadeIn, fadeOut = p.fadeOut;
+      if (buf && fadeIn + fadeOut > buf.duration * stretch * 0.9) {
+        const ratio = (buf.duration * stretch * 0.85) / (fadeIn + fadeOut);
+        fadeIn = Math.round(fadeIn * ratio * 100) / 100;
+        fadeOut = Math.round(fadeOut * ratio * 100) / 100;
+      }
+      $('proc-stretch').value = String(stretch);
+      $('proc-stretch-window').value = String(p.win);
+      $('proc-tilt').value = String(p.tilt);
       $('proc-highpass').value = String(p.highpass);
       $('proc-lowpass').value = String(p.lowpass);
       $('proc-gain').value = String(p.gain);
       $('proc-norm-on').checked = p.norm;
       $('proc-norm-db').disabled = !p.norm;
       $('proc-norm-db').value = String(p.normDb);
-      $('proc-fade-in').value = String(p.fadeIn);
-      $('proc-fade-out').value = String(p.fadeOut);
+      $('proc-fade-in').value = String(fadeIn);
+      $('proc-fade-out').value = String(fadeOut);
+      $('proc-fade-curve').value = p.curve;
       $('proc-reverse').checked = p.reverse;
       paintProcessValues();
     };

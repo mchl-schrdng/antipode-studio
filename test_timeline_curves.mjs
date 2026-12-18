@@ -15,12 +15,17 @@ const coordinates = lane => lane.segments.map(segment => segment.map(p => [p.bea
 
 test('Studio draws the audible ramp at the song edges and holds the last point', () => {
   const fx = {pitch: -6, automation: {
+    volume: [{beat: 4, value: 0.2}, {beat: 12, value: 0}],
     pitch: [{beat: 4, value: 2}, {beat: 20, value: 10}],
     delay: [{beat: 0, value: .25}],
     cloud: [{beat: 0, value: 0}, {beat: 8, value: .6}],
     space: [],
   }};
-  const [pitch, delay, cloud, ...others] = trackCurves(project, {...track, fx});
+  const [volume, pitch, delay, cloud, ...others] = trackCurves(project, {...track, fx});
+  assert.equal(volume.label, 'Volume');
+  assert.deepEqual(coordinates(volume), [[[0, 1], [4, 0.2], [12, 0], [16, 0]]]);
+  assert.equal(curveHeight(volume, 0.2), 0.2);
+  assert.equal(formatCurveValue(volume, 0.2), '20 %');
   assert.deepEqual(coordinates(pitch), [[[0, -6], [4, 2], [16, 8]]]);
   assert.deepEqual(coordinates(delay), [[[0, .25], [16, .25]]]);
   assert.deepEqual(coordinates(cloud), [[[0, 0], [8, .6], [16, .6]]]);

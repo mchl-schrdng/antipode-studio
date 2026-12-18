@@ -28,6 +28,18 @@ from antipode.engine import AudioEngine, PRESETS
 from antipode.synthesis import fade as _antipode_fade, spectral_filter as _spectral_filter
 
 try:
+    from antipode.stretch import paulstretch as _antipode_paulstretch
+    HAS_PAULSTRETCH = True
+except ImportError:
+    _antipode_paulstretch = None
+    HAS_PAULSTRETCH = False
+
+try:
+    from antipode.synthesis import FADE_CURVES
+except ImportError:
+    FADE_CURVES = ("linear", "cosine", "exponential")
+
+try:
     from antipode.materials import _BODIES as _MATERIAL_BODIES
     MATERIALS = tuple(_MATERIAL_BODIES)
 except ImportError:
@@ -63,7 +75,7 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_TRACKS = 24
 PROJECT_FIELDS = "title bpm bars tracks"
 TRACK_FIELDS = "id name source loopBars starts gainDb pan cutoff offset reverse muted"
-FX_RANGES = {"pitch": (-12, 12), "delay": (0, 1), "space": (0, 1),
+FX_RANGES = {"volume": (0, 1), "pitch": (-12, 12), "delay": (0, 1), "space": (0, 1),
              "phaser": (0, 1), "filter": (0, 1), "freeze": (0, 1),
              "cloud": (0, 1), "resonator": (0, 1), "flanger": (0, 1), "dub": (0, 1)}
 ResonatorRoot = Literal["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -607,45 +619,84 @@ def analyze_source(payload):
 
 def _validate_process_params(payload):
     _fields(payload, "source", "le traitement audio",
-            "gain_db fade_in fade_out reverse normalize_db highpass_hz lowpass_hz name")
+            "gain_db fade_in fade_out fade_curve reverse normalize_db highpass_hz lowpass_hz "
+            "spectral_tilt_db stretch stretch_window seed name")
     source = payload["source"]
     _wav_parts(source)
     gain_db = payload.get("gain_db", 0.0)
     fade_in = payload.get("fade_in", 0.0)
     fade_out = payload.get("fade_out", 0.0)
+    fade_curve = payload.get("fade_curve", "linear")
     reverse = payload.get("reverse", False)
     normalize_db = payload.get("normalize_db", None)
     highpass_hz = payload.get("highpass_hz", 0.0)
     lowpass_hz = payload.get("lowpass_hz", 20000.0)
+    spectral_tilt_db = payload.get("spectral_tilt_db", 0.0)
+    stretch = payload.get("stretch", 1.0)
+    stretch_window = payload.get("stretch_window", 0.25)
+    seed = payload.get("seed", 0)
     _range(gain_db, -60, 24, "Le gain")
     _range(fade_in, 0, 300, "Le fondu d’entrée")
     _range(fade_out, 0, 300, "Le fondu de sortie")
+    _check(isinstance(fade_curve, str) and fade_curve in FADE_CURVES,
+           "La courbe de fondu doit être linear, cosine ou exponential.")
     _check(type(reverse) is bool, "Inverser doit être un booléen.")
     _range(highpass_hz, 0, 10000, "Le coupe-bas")
     _range(lowpass_hz, 20, 20000, "Le coupe-haut")
     _check(highpass_hz < lowpass_hz, "Le coupe-bas doit être inférieur au coupe-haut.")
+    _range(spectral_tilt_db, -18, 18, "La pente spectrale")
+    _range(stretch, 1, 32, "Le facteur Paulstretch")
+    _range(stretch_window, 0.05, 2.0, "La fenêtre Paulstretch")
+    _range(seed, 0, 2**32 - 1, "La graine Paulstretch", integer=True)
     if normalize_db is not None:
         _range(normalize_db, -60, -1, "La normalisation")
     return {
         "source": source, "gain_db": gain_db, "fade_in": fade_in, "fade_out": fade_out,
-        "reverse": reverse, "normalize_db": normalize_db,
+        "fade_curve": fade_curve, "reverse": reverse, "normalize_db": normalize_db,
         "highpass_hz": highpass_hz, "lowpass_hz": lowpass_hz,
+        "spectral_tilt_db": spectral_tilt_db, "stretch": stretch,
+        "stretch_window": stretch_window, "seed": seed,
     }
 
 
 def _apply_process_samples(samples, rate, params):
-    if round(params["fade_in"] * rate) + round(params["fade_out"] * rate) > len(samples):
+    output_frames = round(len(samples) * params["stretch"])
+    _check(output_frames <= rate * 300, "Le fichier étiré ne peut pas dépasser 300 secondes.")
+    if round(params["fade_in"] * rate) + round(params["fade_out"] * rate) > output_frames:
         raise ValueError("La somme des fondus dépasse la durée du fichier audio.")
     if params["reverse"]:
         samples = samples[::-1].copy()
-    if params["highpass_hz"] or params["lowpass_hz"] != 20000:
-        samples = _spectral_filter(samples, params["highpass_hz"], params["lowpass_hz"], rate)
+    if params["stretch"] > 1.0:
+        _check(_antipode_paulstretch is not None, "Paulstretch nécessite antipode-audio >= 0.7.0.")
+        samples = _antipode_paulstretch(samples, rate, params["stretch"], params["stretch_window"], params["seed"])
+    if params["highpass_hz"] or params["lowpass_hz"] != 20000 or params["spectral_tilt_db"]:
+        if params["spectral_tilt_db"]:
+            samples = _spectral_filter(samples, params["highpass_hz"], params["lowpass_hz"], rate, tilt_db=params["spectral_tilt_db"])
+        else:
+            samples = _spectral_filter(samples, params["highpass_hz"], params["lowpass_hz"], rate)
     samples = samples * (10 ** (params["gain_db"] / 20))
-    _antipode_fade(samples, rate, params["fade_in"], params["fade_out"])
+    if params["fade_curve"] != "linear":
+        _antipode_fade(samples, rate, params["fade_in"], params["fade_out"], params["fade_curve"])
+    else:
+        _antipode_fade(samples, rate, params["fade_in"], params["fade_out"])
     peak = float(np.max(np.abs(samples)))
     if params["normalize_db"] is not None and peak > 0:
         samples = samples * (10 ** (params["normalize_db"] / 20) / peak)
     return samples
+
+
+def _process_engine_kwargs(params):
+    kwargs = {
+        "gain_db": params["gain_db"], "fade_in": params["fade_in"], "fade_out": params["fade_out"],
+        "reverse": params["reverse"], "normalize_db": params["normalize_db"],
+        "highpass_hz": params["highpass_hz"], "lowpass_hz": params["lowpass_hz"],
+    }
+    if HAS_PAULSTRETCH:
+        kwargs.update(
+            stretch=params["stretch"], stretch_window=params["stretch_window"], seed=params["seed"],
+            spectral_tilt_db=params["spectral_tilt_db"], fade_curve=params["fade_curve"],
+        )
+    return kwargs
 
 
 def process_wav_preview(payload):
@@ -655,18 +706,13 @@ def process_wav_preview(payload):
         raise FileNotFoundError("Son introuvable.")
     with RENDER_SLOTS, TemporaryDirectory(prefix="antipode-process-") as directory:
         target = Path(directory) / "preview.wav"
-        if wav_path.stat().st_size <= 8 * 1024 * 1024:
+        if HAS_PAULSTRETCH or wav_path.stat().st_size <= 8 * 1024 * 1024:
             try:
                 engine = AudioEngine(directory)
                 # Copy source into temp workspace so AudioEngine never writes to the real audio dir.
                 src_copy = Path(directory) / "input.wav"
                 src_copy.write_bytes(wav_path.read_bytes())
-                engine.process_audio(
-                    "input.wav", "preview.wav",
-                    gain_db=params["gain_db"], fade_in=params["fade_in"], fade_out=params["fade_out"],
-                    reverse=params["reverse"], normalize_db=params["normalize_db"],
-                    highpass_hz=params["highpass_hz"], lowpass_hz=params["lowpass_hz"],
-                )
+                engine.process_audio("input.wav", "preview.wav", **_process_engine_kwargs(params))
                 return target.read_bytes()
             except ValueError as error:
                 if "30 seconds" not in str(error) and "8 MiB" not in str(error):
@@ -682,17 +728,15 @@ def process_wav_save(payload):
     wav_path = _sound_path(params["source"])
     if not wav_path.is_file():
         raise FileNotFoundError("Son introuvable.")
-    stem = payload.get("name") or f"{wav_path.stem}-traite"
+    suffix = f"-ps{int(params['stretch']) if params['stretch'] == int(params['stretch']) else params['stretch']}x" if params["stretch"] > 1 else "-traite"
+    stem = payload.get("name") or f"{wav_path.stem}{suffix}"
     output_name = _unique_audio_name(stem)
     root = sounds_dir()
     with RENDER_SLOTS:
-        if wav_path.stat().st_size <= 8 * 1024 * 1024:
+        if HAS_PAULSTRETCH or wav_path.stat().st_size <= 8 * 1024 * 1024:
             try:
                 analysis = AudioEngine(root).process_audio(
-                    params["source"], output_name,
-                    gain_db=params["gain_db"], fade_in=params["fade_in"], fade_out=params["fade_out"],
-                    reverse=params["reverse"], normalize_db=params["normalize_db"],
-                    highpass_hz=params["highpass_hz"], lowpass_hz=params["lowpass_hz"],
+                    params["source"], output_name, **_process_engine_kwargs(params)
                 )
                 return {"path": output_name, "name": Path(output_name).stem, "hasRecipe": False, "analysis": analysis}
             except ValueError as error:
@@ -723,6 +767,7 @@ def _engine_capabilities():
     return {
         "materials": list(MATERIALS),
         "layerAutomation": HAS_LAYER_AUTOMATION,
+        "paulstretch": HAS_PAULSTRETCH,
         "maxTracks": MAX_TRACKS,
         "maxBars": MAX_BARS,
     }

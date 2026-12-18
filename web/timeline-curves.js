@@ -1,6 +1,7 @@
 import {effectAt} from './audio.js';
 
 const studioLabels = {
+  volume: 'Volume',
   pitch: 'Pitch', delay: 'Délai', space: 'Espace', phaser: 'Phaser stéréo',
   filter: 'Filtre résonant', freeze: 'Gel granulaire', cloud: 'Nuage',
   resonator: 'Résonateur', flanger: 'Flanger', dub: 'Écho dub',

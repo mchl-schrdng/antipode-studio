@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { curveValue, previewTrackAt, writeCurvePoint } from './web/effects.js';
+import { curveValue, defaultForLane, previewTrackAt, writeCurvePoint } from './web/effects.js';
+
+test('defaultForLane keeps volume at unity (1) and FX sends at 0', () => {
+  assert.equal(defaultForLane('volume'), 1);
+  assert.equal(defaultForLane('pitch'), 0);
+  assert.equal(defaultForLane('delay'), 0);
+});
 
 test('playing a knob takes over its lane without changing the recorded song', () => {
   const points = [{beat: 0, value: 0.1}, {beat: 12, value: 0.8}];

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { effectAt, StudioAudio } from './web/audio.js';
+import { effectAt, effectDefault, StudioAudio } from './web/audio.js';
 
 test('lanes blend from the static value, respect a point at zero and hold the final point', () => {
   const fx = { pitch: -2, automation: { pitch: [{ beat: 4, value: 6 }, { beat: 6, value: -2 }] } };
@@ -8,6 +8,10 @@ test('lanes blend from the static value, respect a point at zero and hold the fi
   fx.automation.pitch.unshift({ beat: 0, value: 4 });
   assert.equal(effectAt(fx, 'pitch', 0), 4);
   assert.equal(effectAt(undefined, 'space', 3), 0);
+  assert.equal(effectDefault('volume'), 1);
+  assert.equal(effectAt(undefined, 'volume', 3), 1);
+  const volFx = { automation: { volume: [{ beat: 4, value: 0 }, { beat: 8, value: 1 }] } };
+  assert.deepEqual([0, 2, 4, 6, 12].map(beat => effectAt(volFx, 'volume', beat)), [1, 0.5, 0, 0.5, 1]);
 });
 
 test('streaming pitch preserves length, bypass samples and octave directions', async () => {

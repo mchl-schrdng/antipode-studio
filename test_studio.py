@@ -22,7 +22,9 @@ from studio import (
 class StudioTest(unittest.IsolatedAsyncioTestCase):
     def test_bad_effects(self):
         for fx in (
-            None, {"unknown": 1}, {"pitch": True}, {"pitch": float("nan")}, {"pitch": -12.1},
+            None, {"unknown": 1}, {"volume": -0.1}, {"volume": 1.1}, {"volume": True},
+            {"automation": {"volume": [{"beat": 0, "value": 1.2}]}},
+            {"pitch": True}, {"pitch": float("nan")}, {"pitch": -12.1},
             {"delayBeats": True}, {"delayBeats": 1.25}, {"feedback": 0.9}, {"space": -0.1},
             {"phaser": 1.1}, {"filter": -0.1}, {"freeze": True},
             {"resonatorRoot": "H"}, {"resonatorChord": []}, {"dub": 1.1}, {"flanger": False},
@@ -164,10 +166,11 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                 target = {"project_id": created.structured_content["id"], "track_id": "bed"}
                 curve = [{"beat": 0, "value": 0}, {"beat": 3.5, "value": 7}, {"beat": 32, "value": -2}]
                 texture_curve = [{"beat": 3.5, "value": 0}, {"beat": 4, "value": 1}]
-                fx = {"pitch": 1, "delayBeats": 0.75, "feedback": 0.35, "phaser": 0.3, "filter": 1, "freeze": 0,
+                fx = {"volume": 0.9, "pitch": 1, "delayBeats": 0.75, "feedback": 0.35, "phaser": 0.3, "filter": 1, "freeze": 0,
                       "cloud": 0.5, "cloudSize": 0.28, "cloudDensity": 32, "cloudSpray": 0.4, "cloudJitter": 0.5,
                       "resonator": .4, "flanger": .25, "dub": .3, "resonatorRoot": "F#", "resonatorChord": "minor7",
-                      "automation": {"pitch": curve, "phaser": texture_curve,
+                      "automation": {"volume": [{"beat": 0, "value": 0}, {"beat": 16, "value": 1}, {"beat": 400, "value": 0}],
+                                     "pitch": curve, "phaser": texture_curve,
                                      "filter": texture_curve, "freeze": texture_curve, "cloud": texture_curve,
                                      "dub": texture_curve, "flanger": texture_curve,
                                      "resonator": [{"beat": 410, "value": .75}]}}
@@ -249,13 +252,35 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(applied["path"], "pad-clean.wav")
             self.assertAlmostEqual(applied["analysis"]["peak_dbfs"], -4.0, delta=0.5)
 
-            # Invalid filter bounds rejected
-            with self.assertRaises(ValueError):
-                process_wav_preview({"source": "Mon-Pad.wav", "highpass_hz": 5000, "lowpass_hz": 1000})
+            # Paulstretch + spectral tilt + slow exponential attack via Studio API
+            stretched = process_wav_save({
+                "source": "Mon-Pad.wav", "stretch": 4, "stretch_window": 0.2, "seed": 7,
+                "spectral_tilt_db": -3, "highpass_hz": 60, "lowpass_hz": 6000,
+                "fade_in": 0.3, "fade_out": 0.4, "fade_curve": "exponential", "normalize_db": -3,
+            })
+            self.assertEqual(stretched["path"], "Mon-Pad-ps4x.wav")
+            self.assertAlmostEqual(stretched["analysis"]["duration_seconds"], 1.6, delta=0.05)
+            self.assertAlmostEqual(stretched["analysis"]["peak_dbfs"], -3.0, delta=0.5)
+            ps_preview = process_wav_preview({
+                "source": "Mon-Pad.wav", "stretch": 2, "stretch_window": 0.15, "fade_curve": "cosine",
+            })
+            self.assertTrue(ps_preview.startswith(b"RIFF"))
+
+            # Invalid filter / stretch bounds rejected
+            for bad_proc in (
+                {"source": "Mon-Pad.wav", "highpass_hz": 5000, "lowpass_hz": 1000},
+                {"source": "Mon-Pad.wav", "stretch": 0.5},
+                {"source": "Mon-Pad.wav", "stretch": 33},
+                {"source": "Mon-Pad.wav", "spectral_tilt_db": 25},
+                {"source": "Mon-Pad.wav", "fade_curve": "cubic"},
+            ):
+                with self.subTest(bad_proc=bad_proc), self.assertRaises(ValueError):
+                    process_wav_preview(bad_proc)
 
             caps = _engine_capabilities()
             self.assertEqual(caps["maxTracks"], MAX_TRACKS)
             self.assertGreaterEqual(caps["maxTracks"], 24)
+            self.assertTrue(caps["paulstretch"])
 
 
 if __name__ == "__main__":
