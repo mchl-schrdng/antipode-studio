@@ -1,62 +1,94 @@
-# Antipode Studio
+<p align="center">
+  <img src="docs/images/cover.svg" alt="Antipode Studio — Arrange it. Play it live." width="100%">
+</p>
 
-Atelier de composition et de sound design local pour macOS, conçu autour du moteur DSP [Antipode Audio](https://github.com/mchl-schrdng/antipode-audio). L’agent MCP et le musicien travaillent sur le même arrangement local, avec lecture temps réel Web Audio, effets automatisables et export WAV stéréo PCM 16 bits à 48 kHz.
+<h3 align="center">A local music studio and live mixer for macOS.</h3>
 
-## Lancer le studio
+<p align="center">
+  Build a track from <a href="https://github.com/mchl-schrdng/antipode-audio">Antipode Audio</a> recipes and WAVs. Play its parts live and record the performance.<br>
+  <strong>24 tracks · 8 faders · 48 kHz stereo</strong>
+</p>
 
-Ouvre **Lancer Antipode Studio.command** (ou exécute en terminal) :
+<p align="center">
+  <a href="https://github.com/mchl-schrdng/antipode-studio/actions/workflows/check.yml"><img src="https://github.com/mchl-schrdng/antipode-studio/actions/workflows/check.yml/badge.svg?branch=main" alt="Studio tests on main"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#first-take">First take</a> ·
+  <a href="docs/guide.md">User guide</a> ·
+  <a href="docs/guide.md#launch-control-xl-3">MIDI</a> ·
+  <a href="docs/guide.md#wiim">WiiM</a> ·
+  <a href="#agent-setup">MCP</a>
+</p>
+
+| Studio · Arrangement | Live · Focus |
+| --- | --- |
+| [![Timeline with eight tracks, a gold pan curve and editable reverb automation](docs/images/studio.png)](docs/images/studio.png) | [![Live mixer with eight faders and 24 controls focused on the Metal track](docs/images/live.png)](docs/images/live.png) |
+| Follow the gold curves to see what’s in the sound. Edit the mint curves to change the mix. | Put all 24 knobs on one sound while the eight faders keep controlling the mix. |
+
+## Quick start
+
+You need Git, Python 3.11 or 3.12 and a browser with Web Audio on macOS.
 
 ```sh
+git clone https://github.com/mchl-schrdng/antipode-studio.git
 cd antipode-studio
-.venv/bin/python -B studio.py --port 4318 --open
-```
-
-Pour installer les dépendances dans un nouvel environnement Python 3.11+ :
-
-```sh
 python3 -m venv .venv
-.venv/bin/pip install git+https://github.com/mchl-schrdng/antipode-audio.git
+.venv/bin/python -m pip install -r requirements.txt
+"./Launch Antipode Studio.command"
 ```
 
-L’interface s’ouvre sur `http://127.0.0.1:4318`. Les projets sont sauvegardés dans `~/.antipode/studio/projects` et les sons dans `~/.antipode/audio` (personnalisables via `ANTIPODE_STUDIO_PROJECTS` et `ANTIPODE_WORKSPACE`).
+Open [the local Studio](http://127.0.0.1:4318) if the browser stays closed. On a Mac with no saved projects, Studio creates **Low Tide**, a four-track demo. The screenshots show an eight-track variation of that demo.
 
-## Composer & organiser l’arrangement
+## First take
 
-- **Jusqu’à 24 pistes et 256 mesures** en 4/4 (fin possible sur n’importe quel temps).
-- **Réorganisation des pistes** : glisse la poignée (`⋮⋮`) d’une piste dans la frise, clique `↑` / `↓` dans l’inspecteur ou utilise `Alt+↑` / `Alt+↓`. L’ordre est sauvegardé et pris en charge par Annuler / Rétablir.
-- **Vues d’affichage pour sessions denses** : sélecteur de hauteur **`S / M / L`** (Compacte, Standard, Détaillée) + bouton **`Courbes`** pour replier ou afficher les pistes d’automation dans la frise.
-- **Contrôles rapides par piste** : boutons **`V`** (Courbe Volume sur la timeline), **`M`** (Muet) et **`S`** (Solo sans altérer les réglages de mute) directement dans l’en-tête de chaque piste, plus raccourcis clavier `M` et `S`.
-- **Clips** : clic sur une case vide pour placer, glisser pour déplacer, `Option` + glisser pour copier, `Répéter`, `Retour arrière` pour retirer, **Dupliquer la piste**.
+1. Press **Play**. Click **Pad** to open **Inspector** and see its layers, panning and effects.
+2. Click **Live** at the top left. Studio saves the arrangement and opens **Song** with playback stopped.
+3. Click a quarter of the way along the waveform to reach bar 3. Choose **2 bars**, press **Loop** and start playback. Click **Glass** to focus the knobs on that track. Turn up **Space**, then **Dub**. Press **Release** to let the song continue.
+4. Press **Record** to start a take. When you’re done, press **Finish**, stop playback and download the WAV from **Takes**. Return to **Studio** to pick up the arrangement where you left it.
 
-## Jouer et sculpter tous les paramètres Antipode
+Live keeps its mix separate from the arrangement. Use **Organize** to route tracks to eight groups, or switch banks to reach individual tracks. For short passages with quantized transitions, stop playback and choose **Scenes**.
 
-L’onglet **Antipode DSP** et l’inspecteur exposent l’ensemble des capacités de `antipode-audio` :
+A keyboard and mouse are enough. The **Launch Control XL 3** is optional. For timing-sensitive playing, monitor locally. Streaming to a **WiiM** adds a few seconds of delay.
 
-- **Recettes multicouches (`render_recipe`)** :
-  - Paramètres globaux : `duration` (avec synchronisation rapide `1m / 2m / 4m` au BPM), `peak_db`, `seed` (+ tirage aléatoire).
-  - Frise visuelle des **1 à 16 couches** (ajout, duplication, suppression) avec tous les réglages par couche : timbre (`preset` + description) ou matériau modal (`material`, `gesture`, `damping` si actif dans le moteur), `note` / `frequency`, glissando `note_end` / `frequency_end`, `start`, `duration`, `fade_in`, `fade_out`, `level_db`, mouvement stéréo `pan` → `pan_end`, filtres `highpass_hz` / `lowpass_hz`, `seed`.
-  - **Effets maître de recette** (`recipe.effects`) : coupe-bas, coupe-haut, saturation (`drive`), délai stéréo synchronisable au BPM (`delay_mix`, `delay_seconds`, `delay_feedback`) et réverbération (`reverb_mix`, `reverb_seconds`).
-  - Mode **`Auto-écoute`**, bouton **`Sauver WAV`** (exporte WAV + recette `.json` dans `~/.antipode/audio`), et éditeur **JSON** complet.
-- **Clavier de jeu intégré** : joue directement une synthèse sur plusieurs octaves (avec mode **Assigner** pour appliquer la note à la couche active) ou joue n’importe quel WAV en pitch chromatique.
-- **Traitement WAV (`process_audio`) & Analyse (`analyze_audio`)** : mesures crête, RMS, centre spectral (`Sombre / Chaud / Brillant`), balance stéréo et détection de clipping en direct, plus labo DSP non destructif (**Paulstretch** 1–32× avec fenêtre FFT et graine, `highpass_hz`, `lowpass_hz`, **pente spectrale** `spectral_tilt_db`, `gain_db`, `fade_in`, `fade_out`, **courbes de fondu** `linear` / `cosine` / `exponential` pour attaques lentes, `normalize_db`, `reverse`) avec **Aperçu**, **Appliquer** ou **+ Piste**.
-- **Créateur de sons (`✦ Nouveau son`)** : modèles prêts à sculpter et synthèse rapide par timbre Antipode.
-- **Sculpture rapide (`Antipode DSP`)** : transposition `±1 / ±12 st`, inversion stéréo, assombrissement, mutation organique sur recettes, et préréglages rapides (`Sub propre`, `Velours sombre`, `Air & Clarté`, `Inverser + Fondu`, `Paulstretch ×4`, `Halo ×8`, `Attaque lente`) sur WAV.
+## Where the music lives
 
-## Effets temps réel & automation
+| Data | Default location |
+| --- | --- |
+| Project files and inline recipes | `~/.antipode/studio/projects` · `ANTIPODE_STUDIO_PROJECTS` |
+| WAVs and saved recipes | `~/.antipode/audio` · `ANTIPODE_WORKSPACE` |
+| Live settings and takes | Browser storage for the Studio address |
 
-L’onglet **Effets** propose une **courbe Volume post-fader** sur la timeline (fondus d’entrée/sortie, respirations et dynamique sans éditer les WAV, avec préréglages `Fondu entrée`, `Fondu sortie`, `Respiration`) ainsi que 10 processeurs Web Audio temps réel par piste (**Pitch**, **Délai**, **Espace**, **Phaser stéréo**, **Filtre résonant**, **Gel granulaire**, **Nuage**, **Résonateur**, **Flanger**, **Écho dub**), chacun avec sa courbe d’automation et l’enregistrement gestuel (**Écrire en lecture**). Double-clique sur un potard ou un curseur pour le réinitialiser ; maintiens `Maj` pour un réglage fin.
+Back up both folders. Projects reference WAVs by relative path. Download important takes before clearing browser data. **Organize → Export** saves the routing and knob assignments as JSON.
 
-## Compagnon MCP (`studio_mcp.py`)
+## Agent setup
+
+To let a Codex agent work on the same local projects, run this from the repository root after installation.
 
 ```sh
-codex mcp add antipode-studio -- "$PWD/Lancer Antipode Studio.command" --mcp
+codex mcp add antipode-studio -- "$PWD/Launch Antipode Studio.command" --mcp
 ```
 
-## Tests
+[Studio MCP](studio_mcp.py) reads and edits versioned arrangements. [Antipode Audio](https://github.com/mchl-schrdng/antipode-audio) handles sound synthesis, processing and analysis. If you already use the Antipode Audio plugin, keep it and check that both servers use the same audio workspace. Otherwise, register the engine installed with Studio.
 
 ```sh
-.venv/bin/python -m unittest discover -s . -p "test_*.py" -v
-node --test test_*.mjs
+codex mcp add antipode -- "$PWD/.venv/bin/antipode-mcp" --workspace "$HOME/.antipode/audio"
 ```
 
-[Moteur et plugin `antipode-audio`](https://github.com/mchl-schrdng/antipode-audio)
+If you registered Studio before the launcher was renamed, update the command in your MCP client to the new path and reconnect. See [the guide](docs/guide.md#working-with-an-agent) for a first session.
+
+## Development
+
+The [Python server](studio.py) serves the [Studio](web/app.js) and [Live](web/live/studio.mjs) directly. Node.js 24 runs the JavaScript tests. Install FFmpeg with `libmp3lame` and `ffprobe` for the WiiM stream check.
+
+```sh
+.venv/bin/python -m unittest discover -s tests -v
+node --test tests/test_*.mjs
+```
+
+The tests use simulated MIDI input and a local WiiM receiver. See the [user guide](docs/guide.md) for recording limits, keyboard shortcuts and controller setup.
+
+---
+
+[Antipode Audio](https://github.com/mchl-schrdng/antipode-audio) · [Listening room](https://antipode.quest) · [Artwork notices](web/assets/ANTIPODE-NOTICE.txt) · [Space Grotesk license](web/assets/SPACE-GROTESK-LICENSE.txt)

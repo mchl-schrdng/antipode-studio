@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title">
+  <title id="title">Antipode Studio — Arrange it. Play it live.</title>
+  <defs>
+    <linearGradient id="tape" x1="0" x2="1" y1="0" y2="0">
+      <stop stop-color="#ff795f" stop-opacity=".1"/>
+      <stop offset=".45" stop-color="#f44a31"/>
+      <stop offset=".85" stop-color="#ffd1bc"/>
+      <stop offset="1" stop-color="#ff563e"/>
+    </linearGradient>
+    <g id="orbit" fill="none" stroke="currentColor">
+      <ellipse rx="199" ry="124" transform="rotate(-38)"/>
+      <ellipse rx="204" ry="119" transform="rotate(-31)"/>
+      <ellipse rx="210" ry="115" transform="rotate(-24)"/>
+      <ellipse rx="215" ry="113" transform="rotate(-17)"/>
+    </g>
+    <g id="mark">
+      <use href="#orbit" color="#f0ece4" opacity=".84"/>
+      <use href="#orbit" color="#cec9bc" transform="rotate(58)" opacity=".72"/>
+      <use href="#orbit" color="#a6a99f" transform="rotate(15)" opacity=".6"/>
+      <ellipse fill="none" stroke="url(#tape)" stroke-width="2.8" rx="211" ry="119" transform="rotate(-23)"/>
+    </g>
+  </defs>
+  <rect width="1200" height="360" rx="10" fill="#0d0f0e"/>
+  <g transform="translate(78 54) scale(.096)" stroke-width="7">
+    <use href="#mark"/>
+    <path d="M-65 0H65" stroke="#ff633f" stroke-width="18"/>
+  </g>
+  <g fill="#f3efe7" font-family="Helvetica,Arial,sans-serif">
+    <text x="109" y="63" font-size="29" letter-spacing="-1.7">antipode studio</text>
+    <text x="54" y="177" font-size="88" letter-spacing="-5.5">Arrange it.</text>
+    <text x="118" y="270" font-family="Georgia,serif" font-style="italic" font-size="102" letter-spacing="-5">Play it live.</text>
+  </g>
+  <g transform="translate(891 180)">
+    <use href="#mark"/>
+    <path d="M-359 0H-120M117 0H288" stroke="#818779" opacity=".7" stroke-width="3" stroke-dasharray="3 7"/>
+    <path d="M-109 -3v6m12 -9v12m12 -16v20m12 -33v46m12 -62v78m12 -65v52m12 -41v30m12 -22v14m12 -11v8m12 -10v12m12 -15v18m12 -26v34m12 -54v74m12 -92v110m12 -133v156m12 -120v84m12 -60v36m12 -27v18m12 -13v8" stroke="url(#tape)" stroke-width="6" stroke-linecap="round"/>
+  </g>
+</svg>
