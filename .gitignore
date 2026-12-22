@@ -17,3 +17,16 @@ audition-*/
 # Logs & local env
 *.log
 .env
+
+# Local projects, performance plans and recordings
+projects/
+audio/
+*.score.json
+*.live.json
+*.aif
+*.aiff
+*.flac
+*.m4a
+*.ogg
+*.mid
+*.midi

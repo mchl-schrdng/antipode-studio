@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { effectAt, effectDefault, StudioAudio } from './web/audio.js';
+import { effectAt, effectDefault, StudioAudio } from '../web/audio.js';
 
 test('lanes blend from the static value, respect a point at zero and hold the final point', () => {
   const fx = { pitch: -2, automation: { pitch: [{ beat: 4, value: 6 }, { beat: 6, value: -2 }] } };
@@ -19,7 +19,7 @@ test('streaming pitch preserves length, bypass samples and octave directions', a
   let Processor;
   globalThis.registerProcessor = (_, ctor) => { Processor = ctor; };
   globalThis.AudioWorkletProcessor = class { port = {}; };
-  await import('./web/pitch.js');
+  await import('../web/pitch.js');
   const seconds = 1, hz = 220, frames = seconds * sampleRate;
   for (const pitch of [0, 12, -12]) {
     const processor = new Processor({ outputChannelCount: [1] });

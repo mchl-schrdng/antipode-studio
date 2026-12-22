@@ -23,11 +23,11 @@ export function createLibrary({ catalogue, refresh, sourceForPreset, add, auditi
     items = kind === 'wav'
       ? sounds.map(sound => ({
         key: sound.path, name: sound.name, detail: sound.path,
-        type: sound.hasRecipe ? 'WAV + recette' : 'WAV',
+        type: sound.hasRecipe ? 'WAV + recipe' : 'WAV',
         source: { kind, path: sound.path },
       }))
       : presets.map(preset => ({
-        key: preset, name: preset, detail: presetDetails[preset] || '', type: 'Synthèse', source: sourceForPreset(preset),
+        key: preset, name: preset, detail: presetDetails[preset] || '', type: 'Synth', source: sourceForPreset(preset),
       }));
     items = items.filter(item => (item.name + ' ' + item.detail).toLocaleLowerCase().includes(query));
     const list = $('library-results');
@@ -49,7 +49,7 @@ export function createLibrary({ catalogue, refresh, sourceForPreset, add, auditi
     if (!items.length) {
       const message = document.createElement('p');
       message.className = 'library-empty';
-      message.textContent = query ? 'Aucun son ne correspond à ta recherche.' : 'Les WAV créés par Antipode apparaîtront ici.';
+      message.textContent = query ? 'No sounds match your search.' : 'WAV files created in Antipode will appear here.';
       list.append(message);
     }
     choose(current()?.key ?? items[0]?.key);

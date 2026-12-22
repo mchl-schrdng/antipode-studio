@@ -1,0 +1,2 @@
+# Antipode Audio v0.7.0
+antipode-audio @ git+https://github.com/mchl-schrdng/antipode-audio.git@3ef288245e75f1e72664fe3a13565b664c2e5f52

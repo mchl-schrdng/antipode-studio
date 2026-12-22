@@ -1,7 +1,7 @@
 import {freezeSeed} from './grains.js';
 
 const SAMPLE_RATE = 48000;
-const FADE = 0.006;
+export const FADE = 0.006;
 const NORMAL_LEVEL = 0.78;
 const LOOKAHEAD = 0.3;
 const reversedBuffers = new WeakMap();
@@ -161,13 +161,13 @@ function connectDub(nodes, beatSeconds) {
   nodes.fxParams.dub = send.gain;
 }
 
-function prepareFx(nodes, fx, beatSeconds, now) {
+export function prepareFx(nodes, fx, beatSeconds, now) {
   const {context} = nodes.filter;
   if (nodes.resonator || hasEffect(fx, 'resonator')) prepareResonator(nodes, fx, now);
   if (!nodes.dubFeedback && hasEffect(fx, 'dub')) connectDub(nodes, beatSeconds);
   const shape = ['phaser', 'filter', 'flanger', 'cloud'].some(name => hasEffect(fx, name));
   if ((shape || hasEffect(fx, 'freeze')) && !workletsReady.has(context)) {
-    throw new Error('Le phaser, le filtre, le flanger, le nuage et le gel nécessitent le module audio local du studio. Recharge la page pour le réactiver.');
+    throw new Error('Phaser, Filter, Flanger, Cloud and Freeze require the Studio audio module. Reload the page to enable it.');
   }
   const newTexture = shape && !nodes.texture;
   if (newTexture) {
@@ -188,7 +188,7 @@ function prepareFx(nodes, fx, beatSeconds, now) {
     }
   }
   if (!nodes.pitch && hasEffect(fx, 'pitch')) {
-    if (!workletsReady.has(context)) throw new Error('Le pitch nécessite le module audio local du studio. Recharge la page pour le réactiver.');
+    if (!workletsReady.has(context)) throw new Error('Pitch requires the Studio audio module. Reload the page to enable it.');
     nodes.pitch = new AudioWorkletNode(context, 'antipode-pitch', {
       outputChannelCount: [nodes.channels], channelCount: nodes.channels, channelCountMode: 'explicit',
       processorOptions: {liveInsertion: now !== undefined},
@@ -244,8 +244,12 @@ function prepareFx(nodes, fx, beatSeconds, now) {
 }
 
 export function effectAt(fx, name, beat) {
-  let previousBeat = 0, value = fx?.[name] ?? effectDefault(name);
-  for (const point of fx?.automation?.[name] ?? []) {
+  return curveValue(fx?.[name] ?? effectDefault(name), fx?.automation?.[name] ?? [], beat);
+}
+
+export function curveValue(value, points, beat) {
+  let previousBeat = 0;
+  for (const point of points) {
     if (point.beat > beat) return value + (point.value - value) * (beat - previousBeat) / (point.beat - previousBeat);
     previousBeat = point.beat;
     value = point.value;
@@ -365,7 +369,8 @@ function createMasterChain(context, destination, enabled) {
   return { input, dry, wet };
 }
 
-function makeMix(context, project, buffers, live = false, masterEnabled = false) {
+// Shared, protected stereo sum for the arrangement and the performance desk.
+export function createMixOutput(context, masterEnabled) {
   const level = context.createGain();
   const preLimiter = context.createGain();
   const limiter = context.createWaveShaper();
@@ -392,62 +397,124 @@ function makeMix(context, project, buffers, live = false, masterEnabled = false)
 
   const master = createMasterChain(context, limiterEntry, masterEnabled);
   level.connect(master.input);
+  return {level, limiter, master};
+}
+
+function makeMix(context, project, buffers, liveBus, masterEnabled) {
+  const live = Boolean(liveBus);
+  const {level, limiter, master} = createMixOutput(context, masterEnabled);
   let analyser = null;
   if (live && typeof context.createAnalyser === 'function') {
     analyser = context.createAnalyser();
     analyser.fftSize = 2048;
     analyser.smoothingTimeConstant = 0.72;
-    limiter.connect(analyser).connect(context.destination);
+    limiter.connect(analyser).connect(liveBus);
   } else {
-    limiter.connect(context.destination);
+    limiter.connect(liveBus ?? context.destination);
   }
+  return {level, limiter, master, analyser, ...makeTracks(context, project, buffers, level, live)};
+}
+
+export function createFxChain(context, channels, history) {
+  const filter = context.createBiquadFilter();
+  const pan = context.createStereoPanner();
+  const gain = context.createGain();
+  const volumeGain = context.createGain();
+  volumeGain.gain.value = 1;
+  filter.type = "lowpass";
+  filter.Q.value = 0;
+  filter.connect(pan);
+  gain.connect(volumeGain);
+  // Before pitch and pan, the hold can capture native channels and its frozen note stays playable.
+  const liveHistory = workletsReady.has(context) && history;
+  const hold = liveHistory ? new AudioWorkletNode(context, 'antipode-hold', {
+    outputChannelCount: [channels], channelCount: channels, channelCountMode: 'explicit',
+  }) : null;
+  const input = hold ?? context.createGain();
+  input.connect(filter);
+  const send = context.createGain();
+  pan.connect(send).connect(gain);
+  const nodes = {input, hold, filter, pan, send, gain, volumeGain, channels, fxParams: {volume: volumeGain.gain}};
+  if (hold) nodes.fxParams.freeze = hold.parameters.get('freeze');
+  return nodes;
+}
+
+export function releaseFx(nodes) {
+  nodes.feedback?.disconnect();
+  nodes.dubFeedback?.disconnect();
+  nodes.pitch?.port.postMessage('stop');
+  nodes.hold?.port.postMessage('stop');
+  nodes.texture?.port.postMessage('stop');
+  nodes.texture?.disconnect();
+  nodes.input.disconnect();
+  nodes.pan.disconnect();
+  nodes.volumeGain.disconnect();
+  nodes.room?.disconnect();
+}
+
+export function makeTracks(context, project, buffers, level, live) {
   const tracks = new Map();
   const clips = [];
   const bar = barSeconds(project);
   const duration = bar * project.bars;
-  for (const track of project.tracks) {
-    const source = buffers.get(track.id);
-    if (!source || !track.starts.length) continue;
-    const filter = context.createBiquadFilter();
-    const pan = context.createStereoPanner();
-    const gain = context.createGain();
-    const volumeGain = context.createGain();
-    volumeGain.gain.value = 1;
-    filter.type = "lowpass";
-    filter.Q.value = 0;
-    filter.connect(pan);
-    gain.connect(volumeGain).connect(level);
-    const channels = source.numberOfChannels;
-    // Before pitch and pan, the hold can capture native channels and its frozen note stays playable.
-    const liveHistory = workletsReady.has(context) && (live || hasEffect(track.fx, 'freeze'));
-    const hold = liveHistory ? new AudioWorkletNode(context, 'antipode-hold', {
-      outputChannelCount: [channels], channelCount: channels, channelCountMode: 'explicit',
-    }) : null;
-    const input = hold ?? context.createGain();
-    input.connect(filter);
-    const send = context.createGain();
-    pan.connect(send).connect(gain);
-    const nodes = {input, hold, filter, pan, send, gain, volumeGain, channels, fxParams: {volume: volumeGain.gain}};
-    if (hold) nodes.fxParams.freeze = hold.parameters.get('freeze');
-    prepareFx(nodes, track.fx, bar / 4);
-    tracks.set(track.id, nodes);
-    setTrack(nodes, track);
-    const buffer = track.reverse ? reverseBuffer(context, source) : source;
-    for (const at of track.starts) {
-      const start = at * bar;
-      const span = Math.min(track.loopBars * bar, duration - start);
-      const slice = sourceSlice(source, track.offset, span);
-      if (!slice.length) continue;
-      const first = track.reverse ? source.length - slice.start - slice.length : slice.start;
-      clips.push({start, fade: FADE, duration: slice.length / source.sampleRate, offset: first / source.sampleRate, buffer, input});
+  try {
+    for (const track of project.tracks) {
+      const source = buffers.get(track.id);
+      if (!source || !track.starts.length) continue;
+      const nodes = createFxChain(context, source.numberOfChannels, live || hasEffect(track.fx, 'freeze'));
+      const {input, volumeGain} = nodes;
+      if (level) volumeGain.connect(level);
+      tracks.set(track.id, nodes);
+      prepareFx(nodes, track.fx, bar / 4);
+      setTrack(nodes, track);
+      const buffer = track.reverse ? reverseBuffer(context, source) : source;
+      for (const at of track.starts) {
+        const start = at * bar;
+        const span = Math.min(track.loopBars * bar, duration - start);
+        const slice = sourceSlice(source, track.offset, span);
+        if (!slice.length) continue;
+        const first = track.reverse ? source.length - slice.start - slice.length : slice.start;
+        clips.push({start, fade: FADE, duration: slice.length / source.sampleRate, offset: first / source.sampleRate, buffer, input});
+      }
     }
+  } catch (error) {
+    for (const nodes of tracks.values()) releaseFx(nodes);
+    throw error;
   }
-  return {level, limiter, master, analyser, tracks, clips, duration, beatSeconds: bar / 4, voices: new Set()};
+  return {tracks, clips, duration, beatSeconds: bar / 4, voices: new Map()};
 }
 
-function trigger(context, mix, clip, when, skipped = 0) {
-  const length = clip.duration - skipped;
-  if (length <= 0) return;
+// A Live stem uses the same clip boundaries, reverse, automation and effects as
+// the arrangement. Sum before the master so protection only runs once, in Live.
+export async function renderLiveRegion(project, buffers, startBar, bars) {
+  const bar = barSeconds(project);
+  const start = startBar * bar;
+  const duration = bars * bar;
+  const context = new OfflineAudioContext(2, Math.round(duration * SAMPLE_RATE), SAMPLE_RATE);
+  if (needsWorklets(project)) {
+    await loadWorklets(context);
+    if (!workletsReady.has(context)) throw Error('Audio effects are unavailable for this scene.');
+  }
+  const mix = makeTracks(context, project, buffers, context.destination, false);
+  for (const nodes of mix.tracks.values()) {
+    scheduleFx(nodes, start, start + duration, 0, mix.beatSeconds, 0);
+  }
+  for (const clip of mix.clips) {
+    if (clip.start >= start + duration || clip.start + clip.duration <= start) continue;
+    trigger(context, mix, clip, Math.max(0, clip.start - start), Math.max(0, start - clip.start));
+  }
+  return context.startRendering();
+}
+
+function needsWorklets(project) {
+  return project.tracks.some(track =>
+    ['pitch', 'phaser', 'filter', 'flanger', 'freeze', 'cloud'].some(name => hasEffect(track.fx, name)));
+}
+
+function trigger(context, mix, clip, when, skipped = 0, limit = Infinity) {
+  const length = Math.min(clip.duration - skipped, limit);
+  // A rounded clip can overshoot the next downbeat by less than half a sample.
+  if (Math.round(length * clip.buffer.sampleRate) <= 0) return;
   const source = context.createBufferSource();
   const fade = context.createGain();
   const envelope = Math.min(FADE, length / 2);
@@ -458,7 +525,7 @@ function trigger(context, mix, clip, when, skipped = 0) {
   fade.gain.setValueAtTime(1, when + length - envelope);
   fade.gain.linearRampToValueAtTime(0, when + length);
   source.start(when, clip.offset + skipped, length);
-  mix.voices.add(source);
+  mix.voices.set(source, {when, end: when + length, gain: fade.gain});
   source.onended = () => {
     source.disconnect();
     fade.disconnect();
@@ -466,33 +533,36 @@ function trigger(context, mix, clip, when, skipped = 0) {
   };
 }
 
+export function stereoWav(rate, frames, pcm) {
+  const header = new DataView(new ArrayBuffer(44));
+  function tag(offset, text) {
+    for (let i = 0; i < text.length; i++) header.setUint8(offset + i, text.charCodeAt(i));
+  }
+  tag(0, 'RIFF');
+  header.setUint32(4, 36 + 4 * frames, true);
+  tag(8, 'WAVEfmt ');
+  header.setUint32(16, 16, true);
+  header.setUint16(20, 1, true);
+  header.setUint16(22, 2, true);
+  header.setUint32(24, rate, true);
+  header.setUint32(28, 4 * rate, true);
+  header.setUint16(32, 4, true);
+  header.setUint16(34, 16, true);
+  tag(36, 'data');
+  header.setUint32(40, 4 * frames, true);
+  return new Blob([header, pcm], {type: 'audio/wav'});
+}
+
 function waveFile(buffer) {
   const channels = [buffer.getChannelData(0), buffer.getChannelData(1)];
-  const size = buffer.length * 4;
-  const bytes = new ArrayBuffer(44 + size);
-  const view = new DataView(bytes);
-  const label = (index, value) => {
-    for (const character of value) view.setUint8(index++, character.charCodeAt(0));
-  };
-  label(0, "RIFF");
-  view.setUint32(4, 36 + size, true);
-  label(8, "WAVEfmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 2, true);
-  view.setUint32(24, SAMPLE_RATE, true);
-  view.setUint32(28, SAMPLE_RATE * 4, true);
-  view.setUint16(32, 4, true);
-  view.setUint16(34, 16, true);
-  label(36, "data");
-  view.setUint32(40, size, true);
+  const view = new DataView(new ArrayBuffer(buffer.length * 4));
   for (let index = 0; index < buffer.length; index++) {
     for (let channel = 0; channel < 2; channel++) {
       const sample = Math.max(-32768, Math.min(32767, Math.round(channels[channel][index] * 32768)));
-      view.setInt16(44 + index * 4 + channel * 2, sample, true);
+      view.setInt16(index * 4 + channel * 2, sample, true);
     }
   }
-  return new Blob([bytes], {type: "audio/wav"});
+  return stereoWav(SAMPLE_RATE, buffer.length, view);
 }
 
 function clipHasSound(clip, from, to) {
@@ -500,6 +570,55 @@ function clipHasSound(clip, from, to) {
   if (end <= start) return false;
   const region = sourceSlice(clip.buffer, clip.offset + start - clip.start, end - start);
   return rangePeak(peakTable(clip.buffer), region.start, region.start + region.length) > 1e-5;
+}
+
+export function seedFreeze(mix, position, rate, automationOffsetBeats = 0) {
+  if (position <= 0) return;
+  for (const nodes of mix.tracks.values()) {
+    const beat = position / mix.beatSeconds + automationOffsetBeats;
+    if (!nodes.hold || !effectAt(nodes.fx, 'freeze', beat)) continue;
+    let onsetBeat = 0;
+    for (const point of nodes.fx.automation?.freeze ?? []) {
+      if (point.beat > beat) break;
+      if (!point.value) onsetBeat = point.beat;
+    }
+    const seed = freezeSeed(mix.clips.filter(clip => clip.input === nodes.input),
+      Math.max(0, onsetBeat - automationOffsetBeats) * mix.beatSeconds, position,
+      rate, nodes.channels, clipHasSound);
+    if (seed) nodes.hold.port.postMessage(seed, seed.channels.map(channel => channel.buffer));
+  }
+}
+
+// The first pass may include the intro. Each later pass visits only the
+// selected region. All starts and automation derive from one audio clock.
+export function schedulePlayback(context, session, lookahead = LOOKAHEAD) {
+  const {mix, loop, offset, when, automationOffsetBeats = 0} = session;
+  const start = loop?.start ?? 0, end = loop?.end ?? mix.duration;
+  const width = end - start;
+  const now = offset + (context.currentTime - when);
+  const from = Math.max(session.through, now);
+  const until = Math.min(loop ? Infinity : end, now + lookahead);
+  if (until <= from) return;
+  const first = Math.max(0, Math.floor((from - start) / width));
+  const last = Math.max(0, Math.ceil((until - start) / width) - 1);
+  for (let cycle = first; cycle <= last; cycle++) {
+    const base = cycle * width;
+    const local = Math.max(cycle ? start : 0, from - base);
+    const entering = cycle > session.fxCycle;
+    if (entering) {
+      for (const nodes of mix.tracks.values()) {
+        scheduleFx(nodes, local, end, when + (base + local - offset), mix.beatSeconds, automationOffsetBeats);
+      }
+      session.fxCycle = cycle;
+    }
+    for (const clip of mix.clips) {
+      if (clip.start >= end || base + clip.start >= until || clip.start + clip.duration <= local) continue;
+      if (!entering && base + clip.start < session.through) continue;
+      const actual = Math.max(clip.start, local);
+      trigger(context, mix, clip, when + (base + actual - offset), actual - clip.start, end - actual);
+    }
+  }
+  session.through = until;
 }
 
 export class StudioAudio {
@@ -562,6 +681,62 @@ export class StudioAudio {
     ]);
   }
 
+  // Keep the post-limiter feed across transport stops, seeks and live mix rebuilds.
+  liveBus() {
+    if (!this.bus) {
+      this.bus = this.context.createGain();
+      this.monitor = this.context.createGain();
+      this.bus.connect(this.monitor).connect(this.context.destination);
+    }
+    return this.bus;
+  }
+
+  async attachWiiM(onChunk) {
+    this.detachWiiM();
+    const request = this.wiimRequest = {};
+    await this.wake();
+    if (this.wiimRequest !== request) return false;
+    const context = this.context;
+    if (!context.audioWorklet || context.sampleRate !== SAMPLE_RATE) {
+      throw new Error('WiiM streaming requires a browser with 48 kHz AudioWorklet support.');
+    }
+    this.wiimModule ??= context.audioWorklet.addModule(new URL('./wiim-tap.js', import.meta.url))
+      .catch(error => { this.wiimModule = null; throw error; });
+    await this.wiimModule;
+    if (this.wiimRequest !== request) return false;
+
+    const tap = new AudioWorkletNode(context, 'antipode-wiim-tap', {
+      channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1],
+    });
+    tap.port.onmessage = ({data}) => {
+      if (this.wiimTap === tap) onChunk(data);
+    };
+    tap.onprocessorerror = () => {
+      if (this.wiimTap === tap) this.detachWiiM();
+    };
+    // The worklet's output is silent. It is pulled even when the local monitor is muted.
+    this.liveBus().connect(tap).connect(context.destination);
+    this.wiimTap = tap;
+    return true;
+  }
+
+  setWiiMRemote(enabled) {
+    if (this.wiimTap) this.monitor.gain.setTargetAtTime(enabled ? 0 : 1, this.context.currentTime, .006);
+  }
+
+  detachWiiM() {
+    this.wiimRequest = null;
+    const tap = this.wiimTap;
+    if (!tap) return;
+    this.setWiiMRemote(false);
+    this.wiimTap = null;
+    this.bus.disconnect(tap);
+    tap.disconnect();
+    tap.port.onmessage = tap.onprocessorerror = null;
+    tap.port.postMessage('stop');
+    tap.port.close();
+  }
+
   async buffer(source) {
     const key = JSON.stringify(source);
     if (this.pending.has(key)) return this.pending.get(key);
@@ -577,7 +752,7 @@ export class StudioAudio {
         : await fetch(`/api/sound?${new URLSearchParams({path: source.path})}`);
       if (!response.ok) {
         const details = await response.json().catch(() => ({}));
-        throw new Error(details.error || `Chargement audio impossible (${response.status}).`);
+        throw new Error(details.error || `Could not load audio (${response.status}).`);
       }
       this.decoder ??= new OfflineAudioContext(2, 1, SAMPLE_RATE);
       const buffer = await this.decoder.decodeAudioData(await response.arrayBuffer());
@@ -596,63 +771,22 @@ export class StudioAudio {
 
   play(project, buffers, offset = 0, loop = false, automationOffsetBeats = 0) {
     this.stop();
-    const mix = makeMix(this.context, project, buffers, true, this.masterEnabled);
+    const mix = makeMix(this.context, project, buffers, this.liveBus(), this.masterEnabled);
     const start = Math.max(0, Math.min(offset, mix.duration));
     this.lastPosition = loop && start === mix.duration ? 0 : start;
-    if (this.lastPosition > 0) {
-      for (const nodes of mix.tracks.values()) {
-        const beat = this.lastPosition / mix.beatSeconds + automationOffsetBeats;
-        if (!nodes.hold || !effectAt(nodes.fx, 'freeze', beat)) continue;
-        let onsetBeat = 0;
-        for (const point of nodes.fx.automation?.freeze ?? []) {
-          if (point.beat > beat) break;
-          if (!point.value) onsetBeat = point.beat;
-        }
-        const seed = freezeSeed(mix.clips.filter(clip => clip.input === nodes.input),
-          Math.max(0, onsetBeat - automationOffsetBeats) * mix.beatSeconds, this.lastPosition,
-          this.context.sampleRate, nodes.channels, clipHasSound);
-        if (seed) nodes.hold.port.postMessage(seed, seed.channels.map(channel => channel.buffer));
-      }
-    }
+    seedFreeze(mix, this.lastPosition, this.context.sampleRate, automationOffsetBeats);
     const when = this.context.currentTime + 0.03;
     const endWhen = loop ? Infinity : when + (mix.duration - this.lastPosition);
     // Stop effect tails on the audio clock, even if a background tab delays the transport timer.
     if (!loop) mix.level.gain.setValueAtTime(0, endWhen);
     const session = {
       mix, loop, offset: this.lastPosition, when, endWhen,
-      through: this.lastPosition, includeActive: true, fxCycle: -1, automationOffsetBeats,
+      through: this.lastPosition, fxCycle: -1, automationOffsetBeats,
     };
     this.session = session;
     const tick = () => {
-      const elapsed = this.context.currentTime - session.when;
-      const now = session.offset + elapsed;
-      if (this.context.currentTime >= session.endWhen) {
-        this.stop();
-        return;
-      }
-      const from = Math.max(session.through, now);
-      const until = session.loop ? now + LOOKAHEAD : Math.min(mix.duration, now + LOOKAHEAD);
-      if (until <= from) return;
-      const firstCycle = Math.floor(from / mix.duration);
-      const lastCycle = Math.ceil(until / mix.duration) - 1;
-      for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
-        if (cycle > session.fxCycle) {
-          const localFrom = Math.max(0, from - cycle * mix.duration);
-          const when = session.when + cycle * mix.duration + localFrom - session.offset;
-          for (const nodes of mix.tracks.values()) {
-            scheduleFx(nodes, localFrom, mix.duration, when, mix.beatSeconds, automationOffsetBeats);
-          }
-          session.fxCycle = cycle;
-        }
-        for (const clip of mix.clips) {
-          const start = cycle * mix.duration + clip.start;
-          if (start >= until || (start < session.through && !session.includeActive) || start + clip.duration <= from) continue;
-          const actual = Math.max(start, from);
-          trigger(this.context, mix, clip, session.when + (actual - session.offset), actual - start);
-        }
-      }
-      session.through = until;
-      session.includeActive = false;
+      if (this.context.currentTime >= session.endWhen) this.stop();
+      else schedulePlayback(this.context, session);
     };
     session.timer = setInterval(tick, 45);
     tick();
@@ -671,21 +805,10 @@ export class StudioAudio {
       level.gain.setValueAtTime(NORMAL_LEVEL, when);
       level.gain.linearRampToValueAtTime(0, Math.min(when + FADE, session.endWhen));
     }
-    for (const source of voices) source.stop(when + FADE);
+    for (const source of voices.keys()) source.stop(when + FADE);
     setTimeout(() => {
       limiter.disconnect();
-      for (const nodes of session.mix.tracks.values()) {
-        nodes.feedback?.disconnect();
-        nodes.dubFeedback?.disconnect();
-        nodes.pitch?.port.postMessage('stop');
-        nodes.hold?.port.postMessage('stop');
-        nodes.texture?.port.postMessage('stop');
-        nodes.texture?.disconnect();
-        nodes.input.disconnect();
-        nodes.pan.disconnect();
-        nodes.volumeGain?.disconnect();
-        nodes.room?.disconnect();
-      }
+      for (const nodes of session.mix.tracks.values()) releaseFx(nodes);
     }, 30);
   }
 
@@ -719,10 +842,10 @@ export class StudioAudio {
   async export(project, buffers) {
     const frames = Math.max(1, Math.round(barSeconds(project) * project.bars * SAMPLE_RATE));
     const context = new OfflineAudioContext(2, frames, SAMPLE_RATE);
-    if (project.tracks.some(track => ['pitch', 'phaser', 'filter', 'flanger', 'freeze', 'cloud'].some(name => hasEffect(track.fx, name)))) {
+    if (needsWorklets(project)) {
       await loadWorklets(context);
     }
-    const mix = makeMix(context, project, buffers, false, this.masterEnabled);
+    const mix = makeMix(context, project, buffers, null, this.masterEnabled);
     for (const nodes of mix.tracks.values()) scheduleFx(nodes, 0, mix.duration, 0, mix.beatSeconds, 0);
     for (const clip of mix.clips) trigger(context, mix, clip, clip.start);
     return waveFile(await context.startRendering());
@@ -733,9 +856,12 @@ export class StudioAudio {
 const peakTables = new WeakMap();
 const PEAK_BLOCK = 128;
 
-function peakTable(buffer) {
-  if (peakTables.has(buffer)) return peakTables.get(buffer);
+export function peakTable(buffer) {
+  const cached = peakTables.get(buffer);
+  if (cached?.channels.every(channel => channel.length)) return cached;
+  // Playback can detach channel views. The block peaks remain valid.
   const channels = Array.from({length: buffer.numberOfChannels}, (_, i) => buffer.getChannelData(i));
+  if (cached) return Object.assign(cached, {channels});
   const blocks = new Float32Array(Math.ceil(buffer.length / PEAK_BLOCK));
   let maximum = 0;
   for (let block = 0; block < blocks.length; block++) {
@@ -752,7 +878,7 @@ function peakTable(buffer) {
   return table;
 }
 
-function rangePeak({blocks, channels}, first, end) {
+export function rangePeak({blocks, channels}, first, end) {
   const firstBlock = Math.ceil(first / PEAK_BLOCK), endBlock = Math.floor(end / PEAK_BLOCK);
   let peak = 0;
   for (let i = firstBlock; i < endBlock; i++) peak = Math.max(peak, blocks[i]);

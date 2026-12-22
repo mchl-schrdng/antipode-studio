@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { curveValue, defaultForLane, previewTrackAt, writeCurvePoint } from './web/effects.js';
+import { curveValue, defaultForLane, previewTrackAt, selectedPoint, writeCurvePoint } from '../web/effects.js';
 
 test('defaultForLane keeps volume at unity (1) and FX sends at 0', () => {
   assert.equal(defaultForLane('volume'), 1);
@@ -19,6 +19,14 @@ test('playing a knob takes over its lane without changing the recorded song', ()
   assert.equal(preview.fx.resonatorRoot, 'F#');
   assert.equal(preview.fx.resonatorChord, 'sus4');
   assert.deepEqual(preview.fx.automation.freeze, points);
+});
+
+test('a remote curve update keeps the selected beat and refreshes its value', () => {
+  const previous = {beat: 4.25, value: 0.3};
+  const points = [{beat: 0, value: 1}, {beat: 4.25, value: 0.6}];
+  assert.equal(selectedPoint(points, previous), points[1]);
+  assert.equal(selectedPoint(points, {beat: 2}), points[0]);
+  assert.equal(selectedPoint([], previous), undefined);
 });
 
 test('live fader writes preserve the earlier curve and stay within the point limit', () => {

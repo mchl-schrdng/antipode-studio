@@ -1,6 +1,8 @@
+import {parsePitchInput} from './recipes.js';
+
 const $ = id => document.getElementById(id);
-const fmtNum = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
-const fmtHzNum = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
+const fmtNum = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const fmtHzNum = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 
 const KEYS = [
   { note: 'C', sharp: false, offset: 0 },
@@ -25,26 +27,26 @@ function fmtHz(hz) {
 
 function fmtCentroid(hz) {
   if (hz == null) return 'Silence';
-  const label = hz < 250 ? 'Sombre' : hz <= 1500 ? 'Chaud' : 'Brillant';
+  const label = hz < 250 ? 'Dark' : hz <= 1500 ? 'Warm' : 'Bright';
   return `${fmtHz(hz)} · ${label}`;
 }
 
 function fmtStereo(balance) {
   if (balance == null) return '—';
-  if (Math.abs(balance) < 0.025) return 'Centré';
-  return `${Math.round(Math.abs(balance) * 100)}% ${balance < 0 ? 'G' : 'D'}`;
+  if (Math.abs(balance) < 0.025) return 'Center';
+  return `${Math.round(Math.abs(balance) * 100)}% ${balance < 0 ? 'L' : 'R'}`;
 }
 
-function buildTemplates(barSec) {
+export function buildTemplates(barSec) {
   const oneBar = Math.min(30, Math.round(barSec * 1000) / 1000);
   const twoBars = Math.min(30, Math.round(barSec * 2 * 1000) / 1000);
   const fourBars = Math.min(30, Math.round(barSec * 4 * 1000) / 1000);
   const beat = barSec / 4;
-  return [
+  const templates = [
     {
       id: 'deep-kick',
-      title: 'Kick Deep + Sub',
-      desc: 'Frappe 4/4 sèche et rumble grave',
+      title: 'Deep Kick + Sub',
+      desc: 'Dry four-on-the-floor kick with a low rumble',
       loopBars: 1,
       recipe: {
         duration: oneBar,
@@ -62,8 +64,8 @@ function buildTemplates(barSec) {
     },
     {
       id: 'dark-pad',
-      title: 'Nappe sombre Dm',
-      desc: 'Drone + pad stéréo + chœur lointain',
+      title: 'Dark Pad in D Minor',
+      desc: 'Drone, stereo pad and distant choir',
       loopBars: 4,
       recipe: {
         duration: fourBars,
@@ -79,8 +81,8 @@ function buildTemplates(barSec) {
     },
     {
       id: 'glass-arp',
-      title: 'Verre & Pluck',
-      desc: 'Motif cristallin panoramiqué + écho',
+      title: 'Glass & Pluck',
+      desc: 'Glassy plucks with stereo movement and echo',
       loopBars: 2,
       recipe: {
         duration: twoBars,
@@ -97,8 +99,8 @@ function buildTemplates(barSec) {
     },
     {
       id: 'top-perc',
-      title: 'Top Perc Indus',
-      desc: 'Bois, métal et air filtré > 1,2 kHz',
+      title: 'Industrial Percussion',
+      desc: 'Wood, metal and air above 1.2 kHz',
       loopBars: 1,
       recipe: {
         duration: oneBar,
@@ -115,8 +117,8 @@ function buildTemplates(barSec) {
     },
     {
       id: 'riser-fx',
-      title: 'Montée tension',
-      desc: 'Riser + vent filtré vers l’impact',
+      title: 'Tension Riser',
+      desc: 'Rising sweep and filtered wind into the downbeat',
       loopBars: 4,
       recipe: {
         duration: fourBars,
@@ -131,8 +133,8 @@ function buildTemplates(barSec) {
     },
     {
       id: 'sub-drone',
-      title: 'Drone tellurique',
-      desc: 'Assise grave continue et organique',
+      title: 'Sub Drone',
+      desc: 'Sustained low end with a slow stereo drift',
       loopBars: 4,
       recipe: {
         duration: fourBars,
@@ -146,6 +148,11 @@ function buildTemplates(barSec) {
       },
     },
   ];
+  // Rounded starts and fixed-length hits can cross the last beat at high tempos.
+  for (const {recipe} of templates) {
+    for (const layer of recipe.layers) layer.duration = Math.min(layer.duration, recipe.duration - (layer.start ?? 0));
+  }
+  return templates;
 }
 
 export function createSoundStudio({
@@ -165,12 +172,14 @@ export function createSoundStudio({
 }) {
   const analysisCache = new Map();
   let analysisSeq = 0;
+  let previewRequest = 0;
   let previewSource = null;
   let previewButton = null;
   let kbOctave = 3;
   let kbAssign = false;
 
   function stopPreview() {
+    previewRequest++;
     if (previewSource) {
       try { previewSource.stop(); } catch {}
       try { previewSource.disconnect(); } catch {}
@@ -182,22 +191,15 @@ export function createSoundStudio({
     }
   }
 
-  async function playRawWavBuffer(arrayBuffer, button = null, playbackRate = 1) {
+  function playAudioBuffer(request, decoded, button = null, playbackRate = 1) {
+    if (request !== previewRequest) return;
     stopPreview();
-    await audio.wake();
-    const decoded = await audio.context.decodeAudioData(arrayBuffer.slice(0));
-    playAudioBuffer(decoded, button, playbackRate);
-  }
-
-  function playAudioBuffer(decoded, button = null, playbackRate = 1) {
-    stopPreview();
-    if (!audio.context) return;
     const src = audio.context.createBufferSource();
     const gain = audio.context.createGain();
     src.buffer = decoded;
     src.playbackRate.value = playbackRate;
     gain.gain.value = 0.72;
-    src.connect(gain).connect(audio.context.destination);
+    src.connect(gain).connect(audio.liveBus());
     previewSource = src;
     previewButton = button;
     if (button) button.setAttribute('aria-pressed', 'true');
@@ -240,13 +242,13 @@ export function createSoundStudio({
   }
 
   async function refreshAnalysis(track) {
+    const seq = ++analysisSeq;
     if (!track) { paintAnalysis(null); return; }
     const key = JSON.stringify(track.source);
     if (analysisCache.has(key)) {
       paintAnalysis(analysisCache.get(key));
       return;
     }
-    const seq = ++analysisSeq;
     paintAnalysis(null);
     try {
       const data = await api('analyze', track.source);
@@ -268,8 +270,8 @@ export function createSoundStudio({
     $('kb-mode').hidden = !isRecipe;
     $('kb-mode').setAttribute('aria-pressed', String(kbAssign));
     $('keyboard-caption').textContent = isRecipe
-      ? (kbAssign ? 'Cliquer une note l’assigne à la couche' : 'Jouer la synthèse')
-      : 'Jouer le sample (pitch chroma)';
+      ? (kbAssign ? 'Click a key to assign its note to the layer' : 'Play the synth')
+      : 'Play the sample chromatically';
 
     const activeLayer = isRecipe ? recipeEditor.currentRecipe()?.layers?.[recipeEditor.activeLayerIndex()] : null;
     const activeNote = activeLayer?.note?.toUpperCase() ?? '';
@@ -305,7 +307,9 @@ export function createSoundStudio({
   }
 
   async function playNote(track, noteName, semitonesFromC4) {
+    const request = ++previewRequest;
     await audio.wake();
+    if (request !== previewRequest) return;
     const recipe = recipeEditor.currentRecipe();
     if (recipe) {
       const clone = structuredClone(recipe);
@@ -327,13 +331,13 @@ export function createSoundStudio({
         recipeEditor.setActiveLayerNote(noteName);
       }
       const buffer = await audio.buffer({ kind: 'recipe', recipe: clone });
-      playAudioBuffer(buffer);
+      playAudioBuffer(request, buffer);
       return;
     }
     // WAV track: instantaneous chromatic Web Audio sampler playback!
     const buffer = getTrackBuffer(track.id) ?? await audio.buffer(track.source);
     const rate = 2 ** (semitonesFromC4 / 12);
-    playAudioBuffer(buffer, null, rate);
+    playAudioBuffer(request, buffer, null, rate);
   }
 
   $('kb-oct-down').onclick = () => { kbOctave = Math.max(1, kbOctave - 1); renderKeyboard(); };
@@ -425,10 +429,13 @@ export function createSoundStudio({
     if (track?.source.kind !== 'wav') return;
     $('proc-error').textContent = '';
     setProcessBusy(true);
+    const request = ++previewRequest;
     try {
       const payload = readProcessPayload(track);
       delete payload.name;
-      status('Calcul de l’aperçu Antipode…');
+      await audio.wake();
+      if (request !== previewRequest) return;
+      status('Rendering preview…');
       const response = await fetch('/api/process-preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -436,11 +443,13 @@ export function createSoundStudio({
       });
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || 'Aperçu impossible.');
+        throw new Error(err.error || 'Could not render the preview.');
       }
-      const bytes = await response.arrayBuffer();
-      await playRawWavBuffer(bytes, $('proc-preview'));
-      status('Aperçu process_audio en cours');
+      if (request !== previewRequest) return;
+      const decoded = await audio.context.decodeAudioData(await response.arrayBuffer());
+      if (request !== previewRequest) return;
+      playAudioBuffer(request, decoded, $('proc-preview'));
+      status('Previewing processed audio');
     } catch (error) {
       $('proc-error').textContent = error.message;
       status(error.message, true);
@@ -456,16 +465,21 @@ export function createSoundStudio({
     stopPreview();
     setProcessBusy(true);
     try {
-      status('Traitement WAV Antipode…');
+      status('Processing WAV…');
+      const source = track.source;
       const result = await api('process-apply', readProcessPayload(track));
       await refreshLibrary(false, false);
+      if (!getProject()?.tracks.includes(track) || track.source !== source) {
+        status('Project or source changed · WAV saved to the library · ' + result.path);
+        return;
+      }
       const nextSource = { kind: 'wav', path: result.path };
       if (asNewTrack) {
         addTrack(result.name, nextSource);
-        status('Nouvelle piste créée : ' + result.path);
+        status('Track created · ' + result.path);
       } else {
         await replaceTrackSource(track, nextSource);
-        status('WAV traité appliqué : ' + result.path);
+        status('Processed WAV applied · ' + result.path);
       }
       resetProcessForm();
     } catch (error) {
@@ -523,21 +537,13 @@ export function createSoundStudio({
 
   // ---- 4. NEW SOUND CREATOR DIALOG ----
   const creatorDialog = $('creator-dialog');
+  let creation = 0;
 
   function buildCustomRecipe() {
     const preset = $('creator-preset').value;
     const bars = Number($('creator-bars').value) || 2;
     const duration = Math.min(30, Math.max(0.05, Math.round(getBarSeconds() * bars * 1000) / 1000));
-    const noteRaw = $('creator-note').value.trim();
-    const layer = { preset, duration, level_db: -8 };
-    if (noteRaw) {
-      if (/^[A-G][#b]?[0-8]$/i.test(noteRaw)) layer.note = noteRaw[0].toUpperCase() + noteRaw.slice(1).toLowerCase();
-      else {
-        const m = noteRaw.match(/^(\d+(?:[.,]\d+)?)\s*(?:Hz)?$/i);
-        if (!m) throw new Error('Entre une note (D3) ou une fréquence (220 Hz).');
-        layer.frequency = Number(m[1].replace(',', '.'));
-      }
-    }
+    const layer = { preset, duration, level_db: -8, ...parsePitchInput($('creator-note').value) };
     const effects = {};
     const drive = Number($('creator-drive').value);
     const reverb = Number($('creator-reverb').value);
@@ -552,6 +558,7 @@ export function createSoundStudio({
     }
     if (lowpass < 20000) effects.lowpass_hz = lowpass;
     return {
+      title: $('creator-name').value.trim() || preset,
       loopBars: bars,
       recipe: {
         duration,
@@ -565,8 +572,8 @@ export function createSoundStudio({
 
   function paintCreatorSliders() {
     $('creator-drive-val').textContent = fmtNum.format(Number($('creator-drive').value)) + '×';
-    $('creator-reverb-val').textContent = Math.round(Number($('creator-reverb').value) * 100) + ' %';
-    $('creator-delay-val').textContent = Math.round(Number($('creator-delay').value) * 100) + ' %';
+    $('creator-reverb-val').textContent = Math.round(Number($('creator-reverb').value) * 100) + '%';
+    $('creator-delay-val').textContent = Math.round(Number($('creator-delay').value) * 100) + '%';
     $('creator-lowpass-val').textContent = fmtHz(Number($('creator-lowpass').value));
     const details = getLibrary()?.presetDetails ?? {};
     $('creator-preset-desc').textContent = details[$('creator-preset').value] ?? '';
@@ -593,15 +600,7 @@ export function createSoundStudio({
       const desc = document.createElement('span');
       desc.textContent = tpl.desc;
       card.append(title, desc);
-      card.onclick = () => {
-        try {
-          addTrack(tpl.title, { kind: 'recipe', recipe: tpl.recipe }, tpl.loopBars);
-          creatorDialog.close();
-          openDspTab();
-        } catch (error) {
-          $('creator-error').textContent = error.message;
-        }
-      };
+      card.onclick = () => createTrack(tpl);
       grid.append(card);
     }
   }
@@ -614,7 +613,10 @@ export function createSoundStudio({
 
   $('open-creator').onclick = () => openCreator();
   $('creator-close').onclick = () => creatorDialog.close();
-  creatorDialog.addEventListener('close', stopPreview);
+  creatorDialog.addEventListener('close', () => {
+    creation++;
+    stopPreview();
+  });
 
   for (const id of ['creator-drive', 'creator-reverb', 'creator-delay', 'creator-lowpass']) {
     $(id).addEventListener('input', paintCreatorSliders);
@@ -622,7 +624,7 @@ export function createSoundStudio({
   $('creator-preset').addEventListener('change', () => {
     paintCreatorSliders();
     const p = $('creator-preset').value;
-    if ($('creator-name').value === 'Nouvelle synthèse' || getLibrary()?.presets?.includes($('creator-name').value.toLowerCase())) {
+    if ($('creator-name').value === 'New synth' || getLibrary()?.presets?.includes($('creator-name').value.toLowerCase())) {
       $('creator-name').value = p[0].toUpperCase() + p.slice(1);
     }
   });
@@ -630,12 +632,13 @@ export function createSoundStudio({
   $('creator-audition').onclick = async () => {
     if (previewButton === $('creator-audition')) { stopPreview(); return; }
     $('creator-error').textContent = '';
+    const request = ++previewRequest;
     $('creator-audition').disabled = true;
     try {
       const { recipe } = buildCustomRecipe();
       await audio.wake();
       const buffer = await audio.buffer({ kind: 'recipe', recipe });
-      playAudioBuffer(buffer, $('creator-audition'));
+      playAudioBuffer(request, buffer, $('creator-audition'));
     } catch (error) {
       $('creator-error').textContent = error.message;
     } finally {
@@ -643,18 +646,23 @@ export function createSoundStudio({
     }
   };
 
-  $('creator-add').onclick = () => {
+  async function createTrack(template) {
+    const request = ++creation;
     $('creator-error').textContent = '';
     try {
-      const { recipe, loopBars } = buildCustomRecipe();
-      const name = $('creator-name').value.trim() || $('creator-preset').value;
-      addTrack(name, { kind: 'recipe', recipe }, loopBars);
+      const { title, recipe, loopBars } = template ?? buildCustomRecipe();
+      const source = { kind: 'recipe', recipe };
+      // A recipe refused by the engine would also block subsequent project saves.
+      await audio.buffer(source);
+      if (request !== creation || !creatorDialog.open) return;
+      addTrack(title, source, loopBars);
       creatorDialog.close();
       openDspTab();
     } catch (error) {
-      $('creator-error').textContent = error.message;
+      if (request === creation) $('creator-error').textContent = error.message;
     }
-  };
+  }
+  $('creator-add').onclick = () => createTrack();
 
   paintProcessValues();
 

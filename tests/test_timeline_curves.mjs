@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {curveHeight, formatCurveValue, trackCurves} from './web/timeline-curves.js';
+import {curveHeight, formatCurveValue, trackCurves} from '../web/timeline-curves.js';
 
 const project = {bars: 4, bpm: 120};
 const track = {source: {kind: 'wav'}, starts: [0], offset: 0, reverse: false, loopBars: 1};
@@ -25,16 +25,16 @@ test('Studio draws the audible ramp at the song edges and holds the last point',
   assert.equal(volume.label, 'Volume');
   assert.deepEqual(coordinates(volume), [[[0, 1], [4, 0.2], [12, 0], [16, 0]]]);
   assert.equal(curveHeight(volume, 0.2), 0.2);
-  assert.equal(formatCurveValue(volume, 0.2), '20 %');
+  assert.equal(formatCurveValue(volume, 0.2), '20%');
   assert.deepEqual(coordinates(pitch), [[[0, -6], [4, 2], [16, 8]]]);
   assert.deepEqual(coordinates(delay), [[[0, .25], [16, .25]]]);
   assert.deepEqual(coordinates(cloud), [[[0, 0], [8, .6], [16, .6]]]);
-  assert.equal(cloud.label, 'Nuage');
+  assert.equal(cloud.label, 'Cloud');
   assert.equal(curveHeight(pitch, 0), .5);
   assert.equal(curveHeight(pitch, -6), .25);
   assert.equal(curveHeight(delay, .25), .25);
-  assert.equal(formatCurveValue(pitch, 2), '+2 dt');
-  assert.equal(formatCurveValue(delay, .25), '25 %');
+  assert.equal(formatCurveValue(pitch, 2), '+2 st');
+  assert.equal(formatCurveValue(delay, .25), '25%');
   assert.equal(others.length, 0);
 });
 

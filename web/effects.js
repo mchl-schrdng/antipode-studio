@@ -1,30 +1,24 @@
+import {curveValue, effectDefault as defaultForLane} from './audio.js';
+
+export {curveValue, defaultForLane};
+
 const $ = id => document.getElementById(id);
 const LIMIT = 128;
-const format = new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 2});
+const format = new Intl.NumberFormat('en-US', {maximumFractionDigits: 2});
 const INSET = 8;
 const LEFT = 35;
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 const round = n => Math.round(n * 10000) / 10000;
 
-export function defaultForLane(key) {
-  return key === 'volume' ? 1 : 0;
-}
-
-export function curveValue(base, points, beat) {
-  let previous = { beat: 0, value: base };
-  for (const point of points) {
-    if (beat < point.beat) {
-      return previous.value + (point.value - previous.value) * (beat - previous.beat) / (point.beat - previous.beat);
-    }
-    previous = point;
-  }
-  return previous.value;
-}
-
 // A played knob takes over only its own lane until the gesture ends.
 export function previewTrackAt(track, lane, value) {
   const automation = {...track.fx.automation, [lane]: []};
   return {...track, fx: {...track.fx, [lane]: value, automation}};
+}
+
+// A remote update can replace every point while keeping the same beats.
+export function selectedPoint(points, previous) {
+  return points.find(point => point.beat === previous?.beat) ?? points[0];
 }
 
 // Anchor the previous grid tick so turning a knob mid-song preserves earlier bars.
@@ -59,7 +53,7 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
   const display = value => {
     const n = asDisplay(value);
     const sign = lane === 'pitch' && n > 0 ? '+' : '';
-    return sign + format.format(n) + (lane === 'pitch' ? ' dt' : ' %');
+    return sign + format.format(n) + (lane === 'pitch' ? ' st' : '%');
   };
   const error = message => { $('fx-error').textContent = message; };
 
@@ -74,8 +68,8 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     dial.style.setProperty('--arc-start', Math.min(zero, amount) + 'deg');
     dial.style.setProperty('--arc-end', Math.max(zero, amount) + 'deg');
     const number = (pitch && current > 0 ? '+' : '') + format.format(current);
-    input.setAttribute('aria-valuetext', number + (pitch ? ' demi-tons' : ' %'));
-    $(input.id + '-value').textContent = number + (pitch ? ' dt' : ' %');
+    input.setAttribute('aria-valuetext', number + (pitch ? ' semitones' : '%'));
+    $(input.id + '-value').textContent = number + (pitch ? ' st' : '%');
   }
 
   function selectPoint(point) {
@@ -182,7 +176,8 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     if (!track) return;
     const {name, min, max, scale} = spec();
     const all = points();
-    if (!all.includes(selected)) selected = all[0];
+    selected = selectedPoint(all, selected);
+    let activeCount = 0;
     for (const input of lanes) {
       const key = input.dataset.fx;
       const def = defaultForLane(key);
@@ -192,13 +187,10 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
       field.classList.toggle('is-current', key === lane);
       field.classList.toggle('is-active', hasVal);
       field.classList.toggle('has-curve', hasAuto);
+      if (hasVal || hasAuto) activeCount++;
     }
     const fxBadge = $('effects-badge');
     if (fxBadge) {
-      const activeCount = lanes.filter(input => {
-        const key = input.dataset.fx, def = defaultForLane(key);
-        return Math.abs((track.fx?.[key] ?? def) - def) > 1e-4 || Boolean(track.fx?.automation?.[key]?.length);
-      }).length;
       fxBadge.textContent = String(activeCount);
       fxBadge.hidden = !activeCount;
     }
@@ -212,11 +204,11 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     $('fx-cloud-size').value = String(cloudSizeMs);
     $('fx-cloud-size-value').textContent = format.format(cloudSizeMs) + ' ms';
     $('fx-cloud-density').value = String(cloudDensity);
-    $('fx-cloud-density-value').textContent = format.format(cloudDensity) + ' gr/s';
+    $('fx-cloud-density-value').textContent = format.format(cloudDensity) + ' grains/s';
     $('fx-cloud-spray').value = String(cloudSprayPct);
-    $('fx-cloud-spray-value').textContent = format.format(cloudSprayPct) + ' %';
+    $('fx-cloud-spray-value').textContent = format.format(cloudSprayPct) + '%';
     $('fx-cloud-jitter').value = String(cloudJitter);
-    $('fx-cloud-jitter-value').textContent = format.format(cloudJitter) + ' dt';
+    $('fx-cloud-jitter-value').textContent = format.format(cloudJitter) + ' st';
     $('fx-resonator-settings').hidden = lane !== 'resonator';
     $('fx-resonator-root').value = track.fx?.resonatorRoot ?? 'D';
     $('fx-resonator-chord').value = track.fx?.resonatorChord ?? 'minor';
@@ -225,8 +217,8 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     const feedback = Math.round((track.fx?.feedback ?? 0.35) * 100);
     if (knobInUse !== $('fx-feedback')) paintKnob($('fx-feedback'), feedback);
     const after = all.filter(point => point.beat > endBeat()).length;
-    $('fx-end').textContent = 'Fin · ' + format.format(projectBars()) + (projectBars() === 1 ? ' mesure' : ' mesures') +
-      (after ? ' · ' + after + (after === 1 ? ' point après la fin' : ' points après la fin') : '');
+    $('fx-end').textContent = 'End · ' + format.format(projectBars()) + (projectBars() === 1 ? ' bar' : ' bars') +
+      (after ? ' · ' + after + (after === 1 ? ' point past the end' : ' points past the end') : '');
     $('fx-arch').hidden = lane !== 'pitch' || all.length > 0;
     $('fx-clear').hidden = !all.length;
     $('fx-empty').hidden = Boolean(all.length);
@@ -240,7 +232,7 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
       $('fx-measure').value = String(Math.floor(selected.beat / 4) + 1);
       $('fx-beat').value = String(round(selected.beat % 4 + 1));
       $('fx-measure').max = String(Math.max(257, Math.ceil(projectBars()) + 1));
-      $('fx-point-label').textContent = lane === 'pitch' ? 'Demi-tons' : lane === 'volume' ? 'Volume (%)' : 'Quantité (%)';
+      $('fx-point-label').textContent = lane === 'pitch' ? 'Semitones' : lane === 'volume' ? 'Volume (%)' : 'Amount (%)';
       $('fx-value').min = min * scale;
       $('fx-value').max = max * scale;
       $('fx-value').value = asDisplay(selected.value);
@@ -266,12 +258,12 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     const list = [...points()];
     const existing = list.find(p => p.beat === beat);
     if (existing && moving && existing !== moving) {
-      error('Ce temps contient déjà un point.');
+      error('There is already a point on this beat.');
       return false;
     }
     const point = moving || existing || {beat, value};
     if (!list.includes(point)) {
-      if (list.length >= LIMIT) { error('Limite de 128 points atteinte sur cette courbe.'); return false; }
+      if (list.length >= LIMIT) { error('This curve already has 128 points.'); return false; }
       list.push(point);
     }
     Object.assign(point, {beat, value});
@@ -360,7 +352,7 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
         const write = writeCurvePoint(base(), points(), beat, value / spec().scale, first);
         if (!write) {
           if (first) gesture = null;
-          error('Limite de 128 points atteinte sur cette courbe.');
+          error('This curve already has 128 points.');
           paintKnob(input, asDisplay(curveValue(base(), points(), beat)));
           return;
         }
@@ -383,9 +375,9 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     edited();
   };
   const CLOUD_PRESETS = {
-    brume: {cloudSize: 0.28, cloudDensity: 32, cloudSpray: 0.4, cloudJitter: 0.4},
-    nappe: {cloudSize: 0.42, cloudDensity: 26, cloudSpray: 0.22, cloudJitter: 0.15},
-    eclats: {cloudSize: 0.04, cloudDensity: 30, cloudSpray: 0.75, cloudJitter: 4.5},
+    mist: {cloudSize: 0.28, cloudDensity: 32, cloudSpray: 0.4, cloudJitter: 0.4},
+    pad: {cloudSize: 0.42, cloudDensity: 26, cloudSpray: 0.22, cloudJitter: 0.15},
+    shards: {cloudSize: 0.04, cloudDensity: 30, cloudSpray: 0.75, cloudJitter: 4.5},
   };
   for (const button of document.querySelectorAll('[data-cloud-preset]')) {
     button.onclick = () => {
@@ -485,7 +477,7 @@ export function createEffectsEditor({ activeTrack, projectBars, onEdit, onPrevie
     const beat = round((measure - 1) * 4 + tick - 1);
     if (!Number.isInteger(measure) || measure < 1 || !Number.isFinite(tick) || tick < 1 || tick >= 5 || beat > 1024 ||
         !Number.isFinite(value) || value < spec().min || value > spec().max) {
-      error('Vérifie la mesure, le temps et la valeur du point.');
+      error('Check the bar, beat and value for this point.');
       return;
     }
     setPoint(beat, round(value), undefined, selected);

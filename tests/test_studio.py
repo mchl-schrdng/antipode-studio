@@ -1,25 +1,75 @@
 """Smoke-test the stdio companion and the store shared with the web app."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
+from live_bank import fingerprint
 from studio import (
-    MAX_RECIPE_BYTES, MAX_TRACKS, _engine_capabilities, _validate_fx, _validate_project,
-    analyze_source, list_projects, list_sounds, process_wav_preview, process_wav_save,
+    MAX_BARS, MAX_RECIPE_BYTES, MAX_TRACKS, MAX_WAV_BYTES, STATIC, WEB,
+    ProjectConflict, _engine_capabilities, _validate_fx, _validate_project,
+    analyze_source, create_project, list_projects, list_sounds, process_wav_preview, process_wav_save,
     read_project, read_sound_recipe, render_recipe_save, update_project,
 )
 
 
+def studio_client(folder):
+    launcher = Path(__file__).resolve().parents[1] / "Launch Antipode Studio.command"
+    return Client(StdioServerParameters(
+        command=str(launcher), args=["--mcp"],
+        env={"ANTIPODE_STUDIO_PROJECTS": folder, "ANTIPODE_ENGINE_PYTHON": sys.executable,
+             "ANTIPODE_WORKSPACE": str(Path(folder) / "audio")},
+    ))
+
+
 class StudioTest(unittest.IsolatedAsyncioTestCase):
+    def test_studio_serves_all_web_modules_and_styles(self):
+        expected = {path.relative_to(WEB).as_posix() for path in WEB.rglob("*")
+                    if path.suffix in (".html", ".js", ".mjs", ".css", ".svg", ".woff2")}
+        self.assertEqual(set(STATIC), {"/", *("/" + path for path in expected)})
+        self.assertEqual(STATIC["/"], STATIC["/index.html"])
+        for route, (name, _) in STATIC.items():
+            if route != "/":
+                self.assertEqual(route, "/" + name)
+
+    def test_failed_save_preserves_the_previous_revision(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, ANTIPODE_STUDIO_PROJECTS=folder):
+            saved = create_project({"title": "Sample", "bpm": 120, "bars": 8, "tracks": []})
+            previous_files = set(Path(folder).iterdir())
+            with patch("studio.os.replace", side_effect=OSError), self.assertRaises(OSError):
+                update_project(saved["id"], {**saved, "title": "New version"})
+            self.assertEqual(read_project(saved["id"]), saved)
+            self.assertEqual(set(Path(folder).iterdir()), previous_files)
+
+    def test_only_one_writer_can_commit_a_revision(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, ANTIPODE_STUDIO_PROJECTS=folder):
+            base = create_project({"title": "Original", "bpm": 120, "bars": 8, "tracks": []})
+            start = Barrier(2, timeout=5)
+
+            def save(title):
+                start.wait()
+                try:
+                    return update_project(base["id"], {**base, "title": title})
+                except ProjectConflict:
+                    return None
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(save, ["Studio edit", "Agent edit"]))
+            self.assertEqual(results.count(None), 1)
+            current = read_project(base["id"])
+            self.assertIn(current, results)
+            self.assertEqual(current["revision"], base["revision"] + 1)
+
     def test_bad_effects(self):
         for fx in (
             None, {"unknown": 1}, {"volume": -0.1}, {"volume": 1.1}, {"volume": True},
@@ -51,10 +101,10 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
 
     def test_source_curves_are_optional_metadata_for_their_recording(self):
         with TemporaryDirectory() as folder, patch.dict(os.environ, {"ANTIPODE_WORKSPACE": folder}):
-            wav = Path(folder) / "cloche.wav"
+            wav = Path(folder) / "bell.wav"
             wav.write_bytes(bytes(44))
             sidecar = wav.with_suffix(".void-curves.json")
-            expected = {"path": "cloche.wav", "name": "cloche", "hasRecipe": False}
+            expected = {"path": "bell.wav", "name": "bell", "hasRecipe": False}
             curve = {"duration": 300, "lanes": {"filter.cutoff": [{"at": 0, "value": 1500}, {"at": 300, "value": 900}]}}
             sidecar.write_text(json.dumps(curve))
             self.assertEqual(list_sounds(), [{**expected, "voidCurves": curve}])
@@ -64,7 +114,7 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                 sidecar.write_text(json.dumps(invalid))
                 self.assertEqual(list_sounds(), [expected])
             sidecar.unlink()
-            another = Path(folder) / "ailleurs.json"
+            another = Path(folder) / "outside.json"
             another.write_text(json.dumps(curve))
             sidecar.symlink_to(another)
             self.assertEqual(list_sounds(), [expected])
@@ -99,21 +149,53 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(FileNotFoundError):
                         read_sound_recipe("old.wav")
 
+    async def test_agent_rejects_number_coercion_and_keeps_bank_on_rename(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, ANTIPODE_STUDIO_PROJECTS=folder):
+            track = dict(id="pad", name="Pad", source={"kind": "wav", "path": "pad.wav"},
+                         loopBars=8, starts=[0], gainDb=-3, pan=0, cutoff=12000, offset=0,
+                         reverse=False, muted=False, fx={"automation": {"volume": [{"beat": 4, "value": 1}]}})
+            draft = dict(title="Intro", bpm=120, bars=8, tracks=[track])
+            saved = create_project(draft)
+            rename = {**draft, "project_id": saved["id"], "revision": 1, "title": "Coda"}
+            async with asyncio.timeout(15), studio_client(folder) as client:
+                self.assertIn(f"at most {MAX_TRACKS} tracks", client.instructions)
+                self.assertIn(f"1–{MAX_BARS} bars", client.instructions)
+                for tool in (await client.list_tools()).tools:
+                    if tool.name in ("create_studio_project", "update_studio_project"):
+                        fields = tool.input_schema["properties"]
+                        self.assertEqual(fields["tracks"]["maxItems"], MAX_TRACKS)
+                        self.assertEqual(fields["bars"]["maximum"], MAX_BARS)
+                        self.assertEqual(fields["bars"]["multipleOf"], 0.25)
+                for field in ({"bpm": "120"}, {"bars": True}):
+                    result = await client.call_tool("create_studio_project", {**draft, **field})
+                    self.assertTrue(result.is_error)
+                self.assertEqual(len(list_projects()), 1)
+                for revision in (True, "1", 1.0):
+                    result = await client.call_tool("update_studio_project", {**rename, "revision": revision})
+                    self.assertTrue(result.is_error)
+                    result = await client.call_tool("update_studio_track_effects", {
+                        "project_id": saved["id"], "track_id": "pad", "revision": revision, "fx": {"pitch": 2}})
+                    self.assertTrue(result.is_error)
+                self.assertEqual(read_project(saved["id"]), saved)
+                result = await client.call_tool("update_studio_project", rename)
+                self.assertFalse(result.is_error, result.content)
+                updated = read_project(saved["id"])
+                self.assertEqual(updated, {**saved, "title": "Coda", "revision": 2})
+                self.assertEqual(fingerprint(updated), fingerprint(saved))
+
     async def test_agent_project_and_revision(self):
-        launcher = Path(__file__).parent.resolve() / "Lancer Antipode Studio.command"
         with TemporaryDirectory() as folder, patch.dict(os.environ, {"ANTIPODE_STUDIO_PROJECTS": folder}):
             library = Path(folder) / "audio"
-            library.mkdir()
-            (library / "note.wav").write_bytes(bytes(44))
             recipe = {"duration": 0.05, "layers": [{"duration": 0.05, "preset": "tone"}]}
-            (library / "note.json").write_text(json.dumps(recipe))
-            parameters = StdioServerParameters(
-                command=str(launcher),
-                args=["--mcp"],
-                env={"ANTIPODE_STUDIO_PROJECTS": folder, "ANTIPODE_ENGINE_PYTHON": sys.executable,
-                     "ANTIPODE_WORKSPACE": str(library)},
-            )
-            async with asyncio.timeout(15), Client(parameters) as client:
+            engine = StdioServerParameters(
+                command=sys.executable, args=["-m", "antipode.mcp_server", "--workspace", str(library)])
+            async with asyncio.timeout(15), Client(engine) as audio:
+                voices = await audio.call_tool("list_presets", {})
+                self.assertIn("tone", voices.structured_content)
+                rendered = await audio.call_tool("render_recipe", {
+                    "recipe": recipe, "output": "note.wav", "save_recipe": True})
+                self.assertFalse(rendered.is_error, rendered.content)
+            async with asyncio.timeout(15), studio_client(folder) as client:
                 catalog = await client.list_tools()
                 self.assertEqual({t.name for t in catalog.tools}, {"list_studio_projects", "list_studio_sounds",
                     "read_studio_sound_recipe", "read_studio_project", "create_studio_project", "update_studio_project",
@@ -124,9 +206,9 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                 sidecar = await client.call_tool("read_studio_sound_recipe", {"path": "note.wav"})
                 self.assertEqual(sidecar.structured_content, recipe)
                 draft = {
-                    "title": "Étude d’agent", "bpm": 96, "bars": 8,
+                    "title": "Agent study", "bpm": 96, "bars": 8,
                     "tracks": [{
-                        "id": "nappe", "name": "Nappe",
+                        "id": "pad", "name": "Pad",
                         "source": {"kind": "recipe", "recipe": {
                             "duration": 2.5,
                             "layers": [{"preset": "pad", "note": "D3", "duration": 2.5}],
@@ -141,7 +223,7 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                 saved = read_project(project_id)
                 self.assertEqual(saved["tracks"], draft["tracks"])
                 with patch("studio._render", side_effect=AssertionError("Unexpected synthesis")):
-                    updated = update_project(project_id, {**saved, "title": "Édité à la main"})
+                    updated = update_project(project_id, {**saved, "title": "Manual edit"})
                 self.assertEqual(list_projects()[0]["revision"], updated["revision"])
                 bad = {**draft["tracks"][0], "source": {"kind": "recipe", "recipe": {
                     "duration": 0.1, "layers": [{"preset": "broken", "duration": 0.1}]}}}
@@ -207,8 +289,28 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                         "bpm": current["bpm"], "bars": current["bars"], "tracks": [pad, malformed]})
                     self.assertTrue(result.is_error, result.content)
                 self.assertEqual(read_project(current["id"]), current)
-                manual = update_project(current["id"], {**current, "title": "Mix manuel"})
+                manual = update_project(current["id"], {**current, "title": "Manual mix"})
                 self.assertEqual(manual["revision"], current["revision"] + 1)
+
+    def test_failed_recipe_save_does_not_leave_an_orphan_wav(self):
+        points = [[index / 64, 0] for index in range(64)]
+        layer = {"preset": "tone", "duration": 1, "automation": {"pan": points, "level_db": points}}
+        recipe = {"duration": 1, "layers": [layer] * 16}
+        self.assertLess(len(json.dumps(recipe)), MAX_RECIPE_BYTES)
+        self.assertGreater(len(json.dumps(recipe, indent=2)), MAX_RECIPE_BYTES)
+        with TemporaryDirectory() as folder, patch.dict(os.environ, ANTIPODE_WORKSPACE=folder):
+            with self.assertRaises(ValueError):
+                render_recipe_save({"recipe": recipe, "name": "large"})
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_preview_checks_the_wav_limit_before_copying(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, ANTIPODE_WORKSPACE=folder):
+            with (Path(folder) / "limit.wav").open("wb") as stream:
+                stream.truncate(MAX_WAV_BYTES + 1)
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("Unbounded read")), \
+                    patch("studio.copyfileobj", side_effect=AssertionError("Oversized copy")), \
+                    self.assertRaises(ValueError):
+                process_wav_preview({"source": "limit.wav"})
 
     def test_analyze_process_and_render_save(self):
         with TemporaryDirectory() as folder, patch.dict(os.environ, {"ANTIPODE_WORKSPACE": folder}):
@@ -222,30 +324,30 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                 ],
                 "effects": {"drive": 1.5, "reverb_mix": 0.15, "reverb_seconds": 0.4},
             }
-            saved = render_recipe_save({"recipe": recipe, "name": "Mon Pad"})
-            self.assertEqual(saved["path"], "Mon-Pad.wav")
+            saved = render_recipe_save({"recipe": recipe, "name": "My Pad"})
+            self.assertEqual(saved["path"], "My-Pad.wav")
             self.assertTrue(saved["hasRecipe"])
-            self.assertTrue((Path(folder) / "Mon-Pad.wav").is_file())
-            self.assertEqual(read_sound_recipe("Mon-Pad.wav"), recipe)
+            self.assertTrue((Path(folder) / "My-Pad.wav").is_file())
+            self.assertEqual(read_sound_recipe("My-Pad.wav"), recipe)
             # Saving again never overwrites
-            saved2 = render_recipe_save({"recipe": recipe, "name": "Mon Pad"})
-            self.assertEqual(saved2["path"], "Mon-Pad-2.wav")
+            saved2 = render_recipe_save({"recipe": recipe, "name": "My Pad"})
+            self.assertEqual(saved2["path"], "My-Pad-2.wav")
 
             # Analyze recipe & WAV
             a_recipe = analyze_source({"kind": "recipe", "recipe": recipe})
-            a_wav = analyze_source({"kind": "wav", "path": "Mon-Pad.wav"})
+            a_wav = analyze_source({"kind": "wav", "path": "My-Pad.wav"})
             self.assertAlmostEqual(a_recipe["duration_seconds"], 0.4, places=2)
             self.assertAlmostEqual(a_wav["peak_dbfs"], -6.0, delta=0.5)
             self.assertIsNotNone(a_wav["spectral_centroid_hz"])
 
             # Preview & Save process_audio with full parameter set
             preview_bytes = process_wav_preview({
-                "source": "Mon-Pad.wav", "highpass_hz": 120, "lowpass_hz": 4000,
+                "source": "My-Pad.wav", "highpass_hz": 120, "lowpass_hz": 4000,
                 "gain_db": -2, "fade_in": 0.05, "fade_out": 0.05, "reverse": True, "normalize_db": -3,
             })
             self.assertTrue(preview_bytes.startswith(b"RIFF"))
             applied = process_wav_save({
-                "source": "Mon-Pad.wav", "highpass_hz": 120, "lowpass_hz": 4000,
+                "source": "My-Pad.wav", "highpass_hz": 120, "lowpass_hz": 4000,
                 "gain_db": 0, "fade_in": 0.05, "fade_out": 0.05, "reverse": True, "normalize_db": -4,
                 "name": "pad-clean",
             })
@@ -253,26 +355,28 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(applied["analysis"]["peak_dbfs"], -4.0, delta=0.5)
 
             # Paulstretch + spectral tilt + slow exponential attack via Studio API
-            stretched = process_wav_save({
-                "source": "Mon-Pad.wav", "stretch": 4, "stretch_window": 0.2, "seed": 7,
+            settings = {
+                "source": "My-Pad.wav", "stretch": 4, "stretch_window": 0.2, "seed": 7,
                 "spectral_tilt_db": -3, "highpass_hz": 60, "lowpass_hz": 6000,
                 "fade_in": 0.3, "fade_out": 0.4, "fade_curve": "exponential", "normalize_db": -3,
-            })
-            self.assertEqual(stretched["path"], "Mon-Pad-ps4x.wav")
+            }
+            stretched = process_wav_save(settings)
+            self.assertEqual(process_wav_preview(settings), (Path(folder) / stretched["path"]).read_bytes())
+            self.assertEqual(stretched["path"], "My-Pad-ps4x.wav")
             self.assertAlmostEqual(stretched["analysis"]["duration_seconds"], 1.6, delta=0.05)
             self.assertAlmostEqual(stretched["analysis"]["peak_dbfs"], -3.0, delta=0.5)
             ps_preview = process_wav_preview({
-                "source": "Mon-Pad.wav", "stretch": 2, "stretch_window": 0.15, "fade_curve": "cosine",
+                "source": "My-Pad.wav", "stretch": 2, "stretch_window": 0.15, "fade_curve": "cosine",
             })
             self.assertTrue(ps_preview.startswith(b"RIFF"))
 
             # Invalid filter / stretch bounds rejected
             for bad_proc in (
-                {"source": "Mon-Pad.wav", "highpass_hz": 5000, "lowpass_hz": 1000},
-                {"source": "Mon-Pad.wav", "stretch": 0.5},
-                {"source": "Mon-Pad.wav", "stretch": 33},
-                {"source": "Mon-Pad.wav", "spectral_tilt_db": 25},
-                {"source": "Mon-Pad.wav", "fade_curve": "cubic"},
+                {"source": "My-Pad.wav", "highpass_hz": 5000, "lowpass_hz": 1000},
+                {"source": "My-Pad.wav", "stretch": 0.5},
+                {"source": "My-Pad.wav", "stretch": 33},
+                {"source": "My-Pad.wav", "spectral_tilt_db": 25},
+                {"source": "My-Pad.wav", "fade_curve": "cubic"},
             ):
                 with self.subTest(bad_proc=bad_proc), self.assertRaises(ValueError):
                     process_wav_preview(bad_proc)

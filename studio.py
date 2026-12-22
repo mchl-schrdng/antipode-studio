@@ -8,7 +8,6 @@ from functools import lru_cache
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -19,25 +18,15 @@ from threading import BoundedSemaphore
 from typing import Literal, get_args
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
-import wave
 import webbrowser
 
-import numpy as np
+from antipode.engine import AudioEngine, MAX_RECIPE_BYTES, MAX_WAV_BYTES, PRESETS
+from antipode.synthesis import FADE_CURVES
 
-from antipode.engine import AudioEngine, PRESETS
-from antipode.synthesis import fade as _antipode_fade, spectral_filter as _spectral_filter
-
-try:
-    from antipode.stretch import paulstretch as _antipode_paulstretch
-    HAS_PAULSTRETCH = True
-except ImportError:
-    _antipode_paulstretch = None
-    HAS_PAULSTRETCH = False
-
-try:
-    from antipode.synthesis import FADE_CURVES
-except ImportError:
-    FADE_CURVES = ("linear", "cosine", "exponential")
+import live_bank
+import live_midi
+import sound_trace
+from wiim_stream import WiiMOutput
 
 try:
     from antipode.materials import _BODIES as _MATERIAL_BODIES
@@ -45,23 +34,30 @@ try:
 except ImportError:
     MATERIALS = ()
 
-try:
-    import antipode.motion as _antipode_motion  # noqa: F401
-    HAS_LAYER_AUTOMATION = True
-except ImportError:
-    HAS_LAYER_AUTOMATION = False
-
 
 WEB = Path(__file__).resolve().parent / "web"
 STATIC = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
+    "/live/index.html": ("live/index.html", "text/html"),
+    "/live/live.css": ("live/live.css", "text/css"),
+    **{f"/live/{name}": (f"live/{name}", "text/javascript") for name in (
+        "studio.mjs", "session.mjs", "arrangement.mjs", "surface.mjs", "scenes.mjs", "audio.mjs",
+        "take.js", "tap.js", "library.mjs", "midi.mjs", "connection.mjs",
+        "song.mjs", "song-surface.mjs", "song-audio.mjs", "set.mjs", "performance.mjs", "groups.mjs",
+    )},
     "/app.js": ("app.js", "text/javascript"),
     "/library.js": ("library.js", "text/javascript"),
     "/recipes.js": ("recipes.js", "text/javascript"),
     "/effects.js": ("effects.js", "text/javascript"),
     "/timeline-curves.js": ("timeline-curves.js", "text/javascript"),
+    "/timeline.js": ("timeline.js", "text/javascript"),
+    "/curve-graph.js": ("curve-graph.js", "text/javascript"),
+    "/track-details.js": ("track-details.js", "text/javascript"),
+    "/source-view.js": ("source-view.js", "text/javascript"),
+    "/timeline.css": ("timeline.css", "text/css"),
+    "/source-view.css": ("source-view.css", "text/css"),
     "/pitch.js": ("pitch.js", "text/javascript"),
     "/texture.js": ("texture.js", "text/javascript"),
     "/grains.js": ("grains.js", "text/javascript"),
@@ -69,10 +65,13 @@ STATIC = {
     "/assets/space-grotesk-latin.woff2": ("assets/space-grotesk-latin.woff2", "font/woff2"),
     "/shell.js": ("shell.js", "text/javascript"),
     "/audio.js": ("audio.js", "text/javascript"),
+    "/wiim.js": ("wiim.js", "text/javascript"),
+    "/wiim-tap.js": ("wiim-tap.js", "text/javascript"),
     "/sound-studio.js": ("sound-studio.js", "text/javascript"),
 }
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_TRACKS = 24
+MIN_BPM, MAX_BPM = 40, 200
 PROJECT_FIELDS = "title bpm bars tracks"
 TRACK_FIELDS = "id name source loopBars starts gainDb pan cutoff offset reverse muted"
 FX_RANGES = {"volume": (0, 1), "pitch": (-12, 12), "delay": (0, 1), "space": (0, 1),
@@ -88,9 +87,8 @@ VOID_CURVE_RANGES = {
     "color.drive": (0, 1), "color.fold": (0, 1), "space.mix": (0, 1), "space.reverb": (0, 1),
 }
 MAX_PROJECT_BYTES = 1024 * 1024
-MAX_RECIPE_BYTES = 64 * 1024
-MAX_WAV_BYTES = 64 * 1024 * 1024
 RENDER_SLOTS = BoundedSemaphore(2)
+WIIM = WiiMOutput()
 
 
 class ProjectConflict(Exception):
@@ -118,127 +116,127 @@ def _check(condition, message):
 
 def _name(value, label):
     _check(isinstance(value, str) and value.strip() and len(value) <= 100,
-           f"{label} doit contenir de 1 à 100 caractères.")
+           f"{label} must contain 1 to 100 characters.")
 
 
 def _fields(value, names, label, optional=""):
     required = set(names.split())
     allowed = required.union(optional.split())
     _check(isinstance(value, dict) and required <= value.keys() <= allowed,
-           f"Champs manquants ou inconnus pour {label}. Champs acceptés : {', '.join(sorted(allowed))}.")
+           f"Missing or unknown fields for {label}. Allowed fields include {', '.join(sorted(allowed))}.")
 
 
 def _range(value, minimum, maximum, label, *, integer=False):
     types = (int,) if integer else (int, float)
     _check(type(value) in types and minimum <= value <= maximum,
-           f"{label} doit être compris entre {minimum} et {maximum}.")
+           f"{label} must be between {minimum} and {maximum}.")
 
 
 def _id(value):
-    _check(isinstance(value, str) and IDENTIFIER.fullmatch(value), "Identifiant invalide.")
+    _check(isinstance(value, str) and IDENTIFIER.fullmatch(value), "Invalid identifier.")
     return value
 
 
 def _wav_parts(value):
     _check(isinstance(value, str) and 0 < len(value) <= 1024 and
-           not any(character in value for character in "\0\\:"), "Chemin WAV invalide.")
+           not any(character in value for character in "\0\\:"), "Invalid WAV path.")
     path = PurePosixPath(value)
     _check(not path.is_absolute() and path.as_posix() == value and ".." not in path.parts and
-           path.suffix.lower() == ".wav", "Utilise un chemin WAV relatif à la sonothèque Antipode.")
+           path.suffix.lower() == ".wav", "Use a WAV path relative to the Antipode sound library.")
     return path.parts
 
 
 def _recipe_json(recipe):
     _check(isinstance(recipe, dict) and set(recipe) <= {"duration", "layers", "seed", "peak_db", "effects"},
-           "Recette Antipode invalide.")
-    _range(recipe.get("duration"), 0.02, 30, "La durée de la recette")
+           "Invalid Antipode recipe.")
+    _range(recipe.get("duration"), 0.02, 30, "Recipe duration")
     layers = recipe.get("layers")
-    _check(isinstance(layers, list) and 1 <= len(layers) <= 16, "Une recette contient de 1 à 16 couches.")
+    _check(isinstance(layers, list) and 1 <= len(layers) <= 16, "A recipe requires 1 to 16 layers.")
     try:
         encoded = json.dumps(recipe, sort_keys=True, allow_nan=False, separators=(",", ":"))
     except (ValueError, TypeError, RecursionError) as error:
-        raise ValueError("Recette Antipode invalide.") from error
-    _check(len(encoded) <= MAX_RECIPE_BYTES, "La recette Antipode dépasse 64 Kio.")
+        raise ValueError("Invalid Antipode recipe.") from error
+    _check(len(encoded) <= MAX_RECIPE_BYTES, "The Antipode recipe exceeds 64 KiB.")
     return encoded
 
 
 def _validate_fx(fx):
     lane_names = " ".join(FX_RANGES)
-    _fields(fx, "", "les effets", lane_names +
+    _fields(fx, "", "track effects", lane_names +
             " delayBeats feedback resonatorRoot resonatorChord cloudSize cloudDensity cloudSpray cloudJitter automation")
     if "resonatorRoot" in fx:
-        _check(fx["resonatorRoot"] in get_args(ResonatorRoot), "Tonique du résonateur inconnue.")
+        _check(fx["resonatorRoot"] in get_args(ResonatorRoot), "Unknown resonator root.")
     if "resonatorChord" in fx:
-        _check(fx["resonatorChord"] in get_args(ResonatorChord), "Accord du résonateur inconnu.")
+        _check(fx["resonatorChord"] in get_args(ResonatorChord), "Unknown resonator chord.")
     for key, bounds in FX_RANGES.items():
         if key in fx:
             _range(fx[key], *bounds, key)
     if "cloudSize" in fx:
-        _range(fx["cloudSize"], 0.015, 0.5, "La taille des grains")
+        _range(fx["cloudSize"], 0.015, 0.5, "Grain size")
     if "cloudDensity" in fx:
-        _range(fx["cloudDensity"], 2, 48, "La densité du nuage")
+        _range(fx["cloudDensity"], 2, 48, "Cloud density")
     if "cloudSpray" in fx:
-        _range(fx["cloudSpray"], 0, 1, "La dispersion du nuage")
+        _range(fx["cloudSpray"], 0, 1, "Cloud spread")
     if "cloudJitter" in fx:
-        _range(fx["cloudJitter"], 0, 12, "Le désaccord du nuage")
+        _range(fx["cloudJitter"], 0, 12, "Cloud detuning")
     if "feedback" in fx:
-        _range(fx["feedback"], 0, 0.85, "Le feedback")
+        _range(fx["feedback"], 0, 0.85, "Feedback")
     if "delayBeats" in fx:
         beats = fx["delayBeats"]
         _check(type(beats) in (int, float) and beats in DELAY_BEATS,
-               "Le délai doit durer 0,25, 0,5, 0,75, 1, 1,5 ou 2 temps.")
+               "Delay must be 0.25, 0.5, 0.75, 1, 1.5 or 2 beats.")
     lanes = fx.get("automation", {})
-    _fields(lanes, "", "les courbes d’effets", lane_names)
+    _fields(lanes, "", "effect automation", lane_names)
     for key, points in lanes.items():
-        _check(isinstance(points, list) and len(points) <= 128, "Une courbe accepte jusqu’à 128 points.")
+        _check(isinstance(points, list) and len(points) <= 128, "Each automation lane supports up to 128 points.")
         previous = -1
         for point in points:
-            _fields(point, "beat value", "le point d’automation")
-            _range(point["beat"], 0, MAX_BARS * 4, "La position en temps")
+            _fields(point, "beat value", "the automation point")
+            _range(point["beat"], 0, MAX_BARS * 4, "Beat position")
             _range(point["value"], *FX_RANGES[key], key)
-            _check(point["beat"] > previous, "Les points doivent être triés par temps et avoir des positions distinctes.")
+            _check(point["beat"] > previous, "Automation points must use strictly increasing beat positions.")
             previous = point["beat"]
 
 
 def _validate_project(project):
-    _fields(project, PROJECT_FIELDS, "la session")
-    _name(project["title"], "Le titre")
-    _range(project["bpm"], 40, 200, "Le tempo")
-    _range(project["bars"], 1, MAX_BARS, "Le nombre de mesures")
-    _check(project["bars"] * 4 % 1 == 0, "La fin du morceau doit tomber sur un temps.")
+    _fields(project, PROJECT_FIELDS, "the project")
+    _name(project["title"], "Title")
+    _range(project["bpm"], MIN_BPM, MAX_BPM, "Tempo")
+    _range(project["bars"], 1, MAX_BARS, "Bar count")
+    _check(project["bars"] * 4 % 1 == 0, "The song must end on a whole beat.")
     tracks = project["tracks"]
-    _check(isinstance(tracks, list) and len(tracks) <= MAX_TRACKS, f"Une session contient jusqu’à {MAX_TRACKS} pistes.")
+    _check(isinstance(tracks, list) and len(tracks) <= MAX_TRACKS, f"A project supports up to {MAX_TRACKS} tracks.")
     ids = set()
     for track in tracks:
-        _fields(track, TRACK_FIELDS, "la piste", "fx")
+        _fields(track, TRACK_FIELDS, "the track", "fx")
         if "fx" in track:
             _validate_fx(track["fx"])
         identifier = _id(track["id"])
-        _check(identifier not in ids, "Deux pistes ont le même identifiant.")
+        _check(identifier not in ids, "Track IDs must be unique.")
         ids.add(identifier)
-        _name(track["name"], "Le nom de piste")
+        _name(track["name"], "Track name")
         loop = track["loopBars"]
-        _range(loop, 1, MAX_BARS, "La longueur du clip en mesures", integer=True)
+        _range(loop, 1, MAX_BARS, "Clip length in bars", integer=True)
         starts = track["starts"]
-        _check(isinstance(starts, list) and len(starts) <= MAX_BARS, "Placements de boucle invalides.")
+        _check(isinstance(starts, list) and len(starts) <= MAX_BARS, "Invalid loop positions.")
         _check(all(type(start) is int and 0 <= start < project["bars"] and start % loop == 0 for start in starts),
-               "Les boucles commencent sur la grille et dans la session.")
-        _check(len(starts) == len(set(starts)), "Deux boucles occupent le même emplacement.")
-        _range(track["gainDb"], -36, 6, "Le gain")
-        _range(track["pan"], -1, 1, "Le panoramique")
-        _range(track["cutoff"], 80, 20000, "La fréquence de coupure")
-        _range(track["offset"], 0, 300, "Le décalage de lecture")
-        _check(type(track["reverse"]) is bool and type(track["muted"]) is bool, "Inverse et muet sont des booléens.")
+               "Loops must start on the grid within the project.")
+        _check(len(starts) == len(set(starts)), "Two loops share a start position.")
+        _range(track["gainDb"], -36, 6, "Gain")
+        _range(track["pan"], -1, 1, "Pan")
+        _range(track["cutoff"], 80, 20000, "Cutoff frequency")
+        _range(track["offset"], 0, 300, "Playback offset")
+        _check(type(track["reverse"]) is bool and type(track["muted"]) is bool, "The reverse and muted fields must be booleans.")
         source = track["source"]
         kind = source.get("kind") if isinstance(source, dict) else None
         if kind == "recipe":
-            _fields(source, "kind recipe", "la source")
+            _fields(source, "kind recipe", "the source")
             _recipe_json(source["recipe"])
         elif kind == "wav":
-            _fields(source, "kind path", "la source")
+            _fields(source, "kind path", "the source")
             _wav_parts(source["path"])
         else:
-            raise ValueError("Une piste utilise une recette Antipode ou un fichier WAV.")
+            raise ValueError("A track requires an Antipode recipe or a WAV file.")
 
 
 @lru_cache(maxsize=256)
@@ -265,17 +263,17 @@ def list_projects():
 def read_project(identifier):
     path = projects_dir() / f"{_id(identifier)}.json"
     if path.is_symlink() or not path.is_file():
-        raise FileNotFoundError("Session introuvable.")
+        raise FileNotFoundError("Project not found.")
     with path.open("rb") as file:
         raw = file.read(MAX_PROJECT_BYTES + 1)
-    _check(len(raw) <= MAX_PROJECT_BYTES, "La session dépasse 1 Mio.")
+    _check(len(raw) <= MAX_PROJECT_BYTES, "The project exceeds 1 MiB.")
     try:
         project = json.loads(raw)
     except (ValueError, RecursionError) as error:
-        raise ValueError("Fichier de session invalide.") from error
-    _fields(project, f"{PROJECT_FIELDS} id revision", "la session enregistrée")
-    _check(project["id"] == identifier, "L’identifiant du fichier de session est invalide.")
-    _range(project["revision"], 1, 2**53 - 1, "La révision", integer=True)
+        raise ValueError("Invalid project file.") from error
+    _fields(project, f"{PROJECT_FIELDS} id revision", "the saved project")
+    _check(project["id"] == identifier, "Invalid project file ID.")
+    _range(project["revision"], 1, 2**53 - 1, "Revision", integer=True)
     _validate_project({key: project[key] for key in PROJECT_FIELDS.split()})
     return project
 
@@ -292,7 +290,7 @@ def _store_lock():
 
 def _write_project(directory, project, *, create=False):
     payload = json.dumps(project, allow_nan=False, separators=(",", ":")) + "\n"
-    _check(len(payload) <= MAX_PROJECT_BYTES, "La session dépasse 1 Mio.")
+    _check(len(payload) <= MAX_PROJECT_BYTES, "The project exceeds 1 MiB.")
     target = directory / f"{project['id']}.json"
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
         temporary = Path(file.name)
@@ -324,40 +322,44 @@ def create_project(project):
 
 def update_project(identifier, project):
     _id(identifier)
-    _check(isinstance(project, dict), "Une session doit être un objet JSON.")
+    _check(isinstance(project, dict), "A project must be a JSON object.")
     project = project.copy()
-    _check(project.pop("id", identifier) == identifier, "L’identifiant de session ne peut pas être modifié.")
+    _check(project.pop("id", identifier) == identifier, "The project ID cannot change.")
     supplied_revision = project.pop("revision", None)
-    _range(supplied_revision, 1, 2**53 - 2, "La révision", integer=True)
+    _range(supplied_revision, 1, 2**53 - 2, "Revision", integer=True)
     _validate_project(project)
     current = read_project(identifier)
     if current["revision"] != supplied_revision:
-        raise ProjectConflict("La session a changé. Rouvre-la pour retrouver la dernière version.")
+        raise ProjectConflict("This project has changed. Reopen it to load the latest version.")
     # The engine also rejects inaudible filter settings during synthesis.
     for recipe in _recipes(project) - _recipes(current):
         _render(recipe)
     with _store_lock() as directory:
         current = read_project(identifier)
         if current["revision"] != supplied_revision:
-            raise ProjectConflict("La session a changé. Rouvre-la pour retrouver la dernière version.")
+            raise ProjectConflict("This project has changed. Reopen it to load the latest version.")
         updated = {**project, "id": identifier, "revision": supplied_revision}
         if updated == current:
             return current
+        # A rename via MCP can turn 120 into 120.0 and invalidate a prepared Live bank.
+        for field in ("bpm", "bars", "tracks"):
+            if updated[field] == current[field]:
+                updated[field] = current[field]
         updated["revision"] += 1
         return _write_project(directory, updated)
 
 
 def update_track_effects(identifier, revision, track_id, fx):
     _id(track_id)
-    _range(revision, 1, 2**53 - 2, "La révision", integer=True)
+    _range(revision, 1, 2**53 - 2, "Revision", integer=True)
     _validate_fx(fx)
     _check(any(key != "automation" for key in fx) or fx.get("automation"),
-           "Indique au moins un réglage ou une courbe à modifier.")
+           "Specify at least one setting or automation lane to update.")
     project = read_project(identifier)
     if project["revision"] != revision:
-        raise ProjectConflict("La session a changé. Rouvre-la avant de modifier ses effets.")
+        raise ProjectConflict("This project has changed. Reopen it before editing effects.")
     track = next((item for item in project["tracks"] if item["id"] == track_id), None)
-    _check(track is not None, "Piste introuvable dans cette session.")
+    _check(track is not None, "Track not found in this project.")
     current = track.get("fx", {})
     track["fx"] = {**current, **fx}
     if "automation" in fx:
@@ -367,6 +369,7 @@ def update_track_effects(identifier, revision, track_id, fx):
 
 def list_sounds():
     root = sounds_dir()
+    traces = sound_trace.index(projects_dir())
     sounds = []
     for directory, _, filenames in os.walk(root):
         adjacent_files = set(filenames)
@@ -382,6 +385,8 @@ def list_sounds():
                 continue
             if S_ISREG(info.st_mode) and 44 <= info.st_size <= MAX_WAV_BYTES:
                 sound = {"path": relative, "name": path.stem, "hasRecipe": _recipe_path(root, path) is not None}
+                if traces:
+                    sound.update(sound_trace.flags(traces, relative, info))
                 curves = path.with_suffix(".void-curves.json")
                 if curves.name in adjacent_files:
                     try:
@@ -397,7 +402,9 @@ def _sound_path(relative):
     for part in _wav_parts(relative):
         path /= part
         if path.is_symlink():
-            raise FileNotFoundError("Son introuvable.")
+            raise FileNotFoundError("Sound not found.")
+    if not path.is_file():
+        raise FileNotFoundError("Sound not found.")
     return path
 
 
@@ -416,209 +423,110 @@ def _recipe_path(root, wav):
 
 
 def _read_sidecar(base, path):
-    # Pin each directory while opening its child, including the final regular file.
-    directory = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for component in path.relative_to(base).parts[:-1]:
-            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-            os.close(directory)
-            directory = child
-        fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
-        with os.fdopen(fd, "rb") as file:
-            _check(S_ISREG(os.fstat(fd).st_mode), "Document associé invalide.")
-            raw = file.read(MAX_RECIPE_BYTES + 1)
-    finally:
-        os.close(directory)
-    _check(len(raw) <= MAX_RECIPE_BYTES, "Le document associé dépasse 64 Kio.")
+    raw = sound_trace.read_bytes(base, path.relative_to(base), MAX_RECIPE_BYTES)
     try:
         return json.loads(raw)
     except (ValueError, RecursionError) as error:
-        raise ValueError("Document associé invalide.") from error
+        raise ValueError("Invalid sidecar file.") from error
 
 
 def _void_curves(root, path):
     data = _read_sidecar(root, path)
-    _fields(data, "duration lanes", "les courbes VOID")
-    _range(data["duration"], .01, 300, "La durée de la source VOID")
+    _fields(data, "duration lanes", "VOID automation")
+    _range(data["duration"], .01, 300, "VOID source duration")
     lanes = data["lanes"]
     _check(isinstance(lanes, dict) and lanes and lanes.keys() <= VOID_CURVE_RANGES.keys(),
-           "Paramètres de source VOID invalides.")
+           "Invalid VOID source parameters.")
     for name, points in lanes.items():
-        _check(isinstance(points, list) and 1 <= len(points) <= 128, "Points de courbe VOID invalides.")
+        _check(isinstance(points, list) and 1 <= len(points) <= 128, "Invalid VOID automation points.")
         previous = -1
         for point in points:
-            _fields(point, "at value", "le point de source VOID")
-            _range(point["at"], 0, data["duration"], "La position dans la source")
+            _fields(point, "at value", "the VOID source point")
+            _range(point["at"], 0, data["duration"], "Source position")
             _range(point["value"], *VOID_CURVE_RANGES[name], name)
-            _check(point["at"] > previous, "Les points VOID doivent être ordonnés.")
+            _check(point["at"] > previous, "VOID automation points must have increasing positions.")
             previous = point["at"]
     return data
 
 
+def read_sound_trace(relative):
+    _wav_parts(relative)
+    return sound_trace.read(projects_dir(), sounds_dir(), relative,
+                            wav_parts=_wav_parts, recipe_json=_recipe_json)
+
+
 def read_sound_recipe(relative):
     wav = _sound_path(relative)
-    if not wav.is_file():
-        raise FileNotFoundError("Son introuvable.")
     root = sounds_dir()
     path = _recipe_path(root, wav)
     if path is None:
-        raise FileNotFoundError("Recette associée introuvable.")
+        raise FileNotFoundError("Recipe sidecar not found.")
     recipe = _read_sidecar(root if path.is_relative_to(root) else root.parent, path)
     _render(_recipe_json(recipe))
     return recipe
 
 
-@lru_cache(maxsize=48)
+# A stretched stereo recipe can reach 55 MiB. Keep only the last few renders.
+@lru_cache(maxsize=4)
 def _render(recipe_json):
     with RENDER_SLOTS, TemporaryDirectory(prefix="antipode-studio-") as directory:
-        engine = AudioEngine(directory)
-        wav = engine.render_recipe(json.loads(recipe_json), "loop.wav")
-        return Path(wav["path"]).read_bytes()
-
-
-def _db(value):
-    return round(20 * math.log10(value), 3) if value > 0 else None
-
-
-def _read_pcm16_wav(path):
-    info = path.stat()
-    _check(S_ISREG(info.st_mode) and 44 <= info.st_size <= MAX_WAV_BYTES,
-           "Le fichier WAV doit être un fichier régulier de 64 Mio au maximum.")
-    try:
-        with path.open("rb") as file, wave.open(file, "rb") as wav:
-            channels, width, rate, frames, compression, _ = wav.getparams()
-            _check(channels in (1, 2) and width == 2 and compression == "NONE",
-                   "Seuls les WAV PCM 16 bits mono ou stéréo sont pris en charge.")
-            _check(8000 <= rate <= 48000 and 1 <= frames <= rate * 300,
-                   "Le WAV doit durer au plus 300 s entre 8 et 48 kHz.")
-            raw = wav.readframes(frames)
-            _check(len(raw) == frames * channels * width, "Données WAV tronquées.")
-    except (wave.Error, EOFError, RuntimeError) as error:
-        raise ValueError(f"Fichier WAV invalide : {error}") from error
-    return np.frombuffer(raw, dtype="<i2").reshape(-1, channels).astype(np.float64) / 32768.0, rate
-
-
-def _measure_samples(samples, rate, path_str=""):
-    peak = float(np.max(np.abs(samples)))
-    if len(samples) <= 524_288:
-        power = np.sum(np.abs(np.fft.rfft(samples, axis=0)) ** 2, axis=1)
-        frequencies = np.fft.rfftfreq(len(samples), 1 / rate)
-    else:
-        # Chunked Welch-style spectrum keeps 3-minute stereo stems instant (< 40 ms).
-        block = 16_384
-        trimmed = len(samples) - (len(samples) % block)
-        framed = samples[:trimmed].reshape(-1, block, samples.shape[1])
-        power = np.sum(np.abs(np.fft.rfft(framed, axis=1)) ** 2, axis=(0, 2))
-        frequencies = np.fft.rfftfreq(block, 1 / rate)
-    power[0] = 0
-    total_power = float(np.sum(power))
-    channel_rms = np.sqrt(np.mean(samples ** 2, axis=0))
-    rms_sum = float(np.sum(channel_rms))
-    return {
-        "path": path_str,
-        "duration_seconds": round(len(samples) / rate, 4),
-        "sample_rate": rate,
-        "channels": int(samples.shape[1]),
-        "frames": int(len(samples)),
-        "peak_dbfs": _db(peak),
-        "rms_dbfs": _db(float(np.sqrt(np.mean(samples ** 2)))),
-        "peak_time_seconds": round(int(np.argmax(np.max(np.abs(samples), axis=1))) / rate, 4) if peak else None,
-        "spectral_centroid_hz": round(float(np.sum(frequencies * power) / total_power), 1) if total_power else None,
-        "stereo_balance": (
-            round(float((channel_rms[1] - channel_rms[0]) / rms_sum), 3)
-            if samples.shape[1] == 2 and rms_sum
-            else (0.0 if peak else None)
-        ),
-        "full_scale_samples": int(np.count_nonzero((samples <= -1.0) | (samples >= 32767 / 32768))),
-    }
+        analysis = AudioEngine(directory).render_recipe(json.loads(recipe_json), "loop.wav")
+        return Path(analysis.pop("path")).read_bytes(), analysis
 
 
 @lru_cache(maxsize=64)
-def _cached_wav_analysis(resolved_path, mtime_ns, size, relative):
-    wav_path = Path(resolved_path)
-    if size <= 8 * 1024 * 1024:
-        try:
-            return AudioEngine(sounds_dir()).analyze_audio(relative)
-        except ValueError:
-            pass
-    samples, rate = _read_pcm16_wav(wav_path)
-    return _measure_samples(samples, rate, str(wav_path))
+def _cached_wav_analysis(root, relative, version):
+    with RENDER_SLOTS:
+        return AudioEngine(root).analyze_audio(relative)
 
 
-def _write_pcm16_wav(target, samples, rate):
-    _check(np.isfinite(samples).all() and float(np.max(np.abs(samples))) <= 1.0,
-           "Le résultat sature (clipping). Réduis le gain ou active la normalisation à -1 dBFS ou moins.")
-    pcm = np.clip(np.rint(samples * 32768.0), -32768, 32767).astype("<i2")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as file:
-        temporary = Path(file.name)
-        try:
-            with wave.open(file, "wb") as wav:
-                wav.setparams((samples.shape[1], 2, rate, len(samples), "NONE", "not compressed"))
-                wav.writeframes(pcm.tobytes())
-            os.link(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
+@contextmanager
+def _open_wav(relative):
+    root = sounds_dir()
+    with sound_trace.open_regular(root, _sound_path(relative).relative_to(root)) as file:
+        size = os.fstat(file.fileno()).st_size
+        _check(44 <= size <= MAX_WAV_BYTES, "The WAV file must be between 44 bytes and 64 MiB.")
+        yield file, size
 
 
-def _slugify_stem(name, fallback="antipode-son"):
+def _slugify_stem(name):
     if not isinstance(name, str):
         name = ""
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", name.strip()).strip(".-_")
     if cleaned.lower().endswith(".wav"):
         cleaned = cleaned[:-4].strip(".-_")
-    return (cleaned[:64] or fallback)
+    return cleaned[:64] or "antipode-sound"
 
 
-def _unique_audio_name(stem, suffix=".wav"):
+def _unique_audio_name(stem):
     root = sounds_dir()
     root.mkdir(parents=True, exist_ok=True)
     base = _slugify_stem(stem)
     for index in range(1, 10000):
-        candidate = f"{base}{suffix}" if index == 1 else f"{base}-{index}{suffix}"
+        candidate = f"{base}.wav" if index == 1 else f"{base}-{index}.wav"
         wav_path = root / candidate
         json_path = wav_path.with_suffix(".json")
         score_path = wav_path.with_suffix(".score.json")
         if not wav_path.exists() and not json_path.exists() and not score_path.exists():
             return candidate
-    raise ValueError("Impossible de trouver un nom de fichier libre dans la sonothèque.")
-
-
-def _write_sidecar_json(target, payload):
-    encoded = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-    _check(len(encoded.encode("utf-8")) <= MAX_RECIPE_BYTES, "Le document JSON dépasse 64 Kio.")
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, suffix=".tmp", delete=False) as file:
-        temporary = Path(file.name)
-        try:
-            file.write(encoded)
-            file.flush()
-            os.fsync(file.fileno())
-            os.link(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
+    raise ValueError("No available filename in the sound library.")
 
 
 def analyze_source(payload):
-    _check(isinstance(payload, dict), "Demande d’analyse invalide.")
+    _check(isinstance(payload, dict), "Invalid analysis request.")
     kind = payload.get("kind")
     if kind == "recipe":
-        raw_wav = _render(_recipe_json(payload.get("recipe")))
-        with TemporaryDirectory(prefix="antipode-analyze-") as directory:
-            target = Path(directory) / "render.wav"
-            target.write_bytes(raw_wav)
-            return AudioEngine(directory).analyze_audio("render.wav")
+        _, analysis = _render(_recipe_json(payload.get("recipe")))
+        return analysis
     if kind == "wav":
         relative = payload.get("path")
         wav_path = _sound_path(relative)
-        if not wav_path.is_file():
-            raise FileNotFoundError("Son introuvable.")
-        info = wav_path.stat()
-        return _cached_wav_analysis(str(wav_path), info.st_mtime_ns, info.st_size, relative)
-    raise ValueError("Source d’analyse invalide (wav ou recipe attendu).")
+        return _cached_wav_analysis(sounds_dir(), relative, sound_trace.file_version(wav_path.stat()))
+    raise ValueError("The analysis source must be a WAV file or recipe.")
 
 
 def _validate_process_params(payload):
-    _fields(payload, "source", "le traitement audio",
+    _fields(payload, "source", "audio processing",
             "gain_db fade_in fade_out fade_curve reverse normalize_db highpass_hz lowpass_hz "
             "spectral_tilt_db stretch stretch_window seed name")
     source = payload["source"]
@@ -635,139 +543,59 @@ def _validate_process_params(payload):
     stretch = payload.get("stretch", 1.0)
     stretch_window = payload.get("stretch_window", 0.25)
     seed = payload.get("seed", 0)
-    _range(gain_db, -60, 24, "Le gain")
-    _range(fade_in, 0, 300, "Le fondu d’entrée")
-    _range(fade_out, 0, 300, "Le fondu de sortie")
+    _range(gain_db, -60, 24, "Gain")
+    _range(fade_in, 0, 300, "Fade-in duration")
+    _range(fade_out, 0, 300, "Fade-out duration")
     _check(isinstance(fade_curve, str) and fade_curve in FADE_CURVES,
-           "La courbe de fondu doit être linear, cosine ou exponential.")
-    _check(type(reverse) is bool, "Inverser doit être un booléen.")
-    _range(highpass_hz, 0, 10000, "Le coupe-bas")
-    _range(lowpass_hz, 20, 20000, "Le coupe-haut")
-    _check(highpass_hz < lowpass_hz, "Le coupe-bas doit être inférieur au coupe-haut.")
-    _range(spectral_tilt_db, -18, 18, "La pente spectrale")
-    _range(stretch, 1, 32, "Le facteur Paulstretch")
-    _range(stretch_window, 0.05, 2.0, "La fenêtre Paulstretch")
-    _range(seed, 0, 2**32 - 1, "La graine Paulstretch", integer=True)
+           "The fade curve must be linear, cosine or exponential.")
+    _check(type(reverse) is bool, "The reverse field must be a boolean.")
+    _range(highpass_hz, 0, 10000, "High-pass cutoff")
+    _range(lowpass_hz, 20, 20000, "Low-pass cutoff")
+    _check(highpass_hz < lowpass_hz, "The high-pass cutoff must be below the low-pass cutoff.")
+    _range(spectral_tilt_db, -18, 18, "Spectral tilt")
+    _range(stretch, 1, 32, "Paulstretch factor")
+    _range(stretch_window, 0.05, 2.0, "Paulstretch window")
+    _range(seed, 0, 2**32 - 1, "Paulstretch seed", integer=True)
     if normalize_db is not None:
-        _range(normalize_db, -60, -1, "La normalisation")
-    return {
-        "source": source, "gain_db": gain_db, "fade_in": fade_in, "fade_out": fade_out,
-        "fade_curve": fade_curve, "reverse": reverse, "normalize_db": normalize_db,
-        "highpass_hz": highpass_hz, "lowpass_hz": lowpass_hz,
-        "spectral_tilt_db": spectral_tilt_db, "stretch": stretch,
-        "stretch_window": stretch_window, "seed": seed,
-    }
-
-
-def _apply_process_samples(samples, rate, params):
-    output_frames = round(len(samples) * params["stretch"])
-    _check(output_frames <= rate * 300, "Le fichier étiré ne peut pas dépasser 300 secondes.")
-    if round(params["fade_in"] * rate) + round(params["fade_out"] * rate) > output_frames:
-        raise ValueError("La somme des fondus dépasse la durée du fichier audio.")
-    if params["reverse"]:
-        samples = samples[::-1].copy()
-    if params["stretch"] > 1.0:
-        _check(_antipode_paulstretch is not None, "Paulstretch nécessite antipode-audio >= 0.7.0.")
-        samples = _antipode_paulstretch(samples, rate, params["stretch"], params["stretch_window"], params["seed"])
-    if params["highpass_hz"] or params["lowpass_hz"] != 20000 or params["spectral_tilt_db"]:
-        if params["spectral_tilt_db"]:
-            samples = _spectral_filter(samples, params["highpass_hz"], params["lowpass_hz"], rate, tilt_db=params["spectral_tilt_db"])
-        else:
-            samples = _spectral_filter(samples, params["highpass_hz"], params["lowpass_hz"], rate)
-    samples = samples * (10 ** (params["gain_db"] / 20))
-    if params["fade_curve"] != "linear":
-        _antipode_fade(samples, rate, params["fade_in"], params["fade_out"], params["fade_curve"])
-    else:
-        _antipode_fade(samples, rate, params["fade_in"], params["fade_out"])
-    peak = float(np.max(np.abs(samples)))
-    if params["normalize_db"] is not None and peak > 0:
-        samples = samples * (10 ** (params["normalize_db"] / 20) / peak)
-    return samples
-
-
-def _process_engine_kwargs(params):
-    kwargs = {
-        "gain_db": params["gain_db"], "fade_in": params["fade_in"], "fade_out": params["fade_out"],
-        "reverse": params["reverse"], "normalize_db": params["normalize_db"],
-        "highpass_hz": params["highpass_hz"], "lowpass_hz": params["lowpass_hz"],
-    }
-    if HAS_PAULSTRETCH:
-        kwargs.update(
-            stretch=params["stretch"], stretch_window=params["stretch_window"], seed=params["seed"],
-            spectral_tilt_db=params["spectral_tilt_db"], fade_curve=params["fade_curve"],
-        )
-    return kwargs
+        _range(normalize_db, -60, -1, "Normalization target")
+    return source, {key: value for key, value in payload.items() if key not in ("source", "name")}
 
 
 def process_wav_preview(payload):
-    params = _validate_process_params(payload)
-    wav_path = _sound_path(params["source"])
-    if not wav_path.is_file():
-        raise FileNotFoundError("Son introuvable.")
+    source, params = _validate_process_params(payload)
     with RENDER_SLOTS, TemporaryDirectory(prefix="antipode-process-") as directory:
-        target = Path(directory) / "preview.wav"
-        if HAS_PAULSTRETCH or wav_path.stat().st_size <= 8 * 1024 * 1024:
-            try:
-                engine = AudioEngine(directory)
-                # Copy source into temp workspace so AudioEngine never writes to the real audio dir.
-                src_copy = Path(directory) / "input.wav"
-                src_copy.write_bytes(wav_path.read_bytes())
-                engine.process_audio("input.wav", "preview.wav", **_process_engine_kwargs(params))
-                return target.read_bytes()
-            except ValueError as error:
-                if "30 seconds" not in str(error) and "8 MiB" not in str(error):
-                    raise
-        samples, rate = _read_pcm16_wav(wav_path)
-        processed = _apply_process_samples(samples, rate, params)
-        _write_pcm16_wav(target, processed, rate)
-        return target.read_bytes()
+        root = Path(directory)
+        with _open_wav(source) as (original, _), (root / "input.wav").open("wb") as copy:
+            copyfileobj(original, copy)
+        AudioEngine(root).process_audio("input.wav", "preview.wav", **params)
+        return (root / "preview.wav").read_bytes()
 
 
 def process_wav_save(payload):
-    params = _validate_process_params(payload)
-    wav_path = _sound_path(params["source"])
-    if not wav_path.is_file():
-        raise FileNotFoundError("Son introuvable.")
-    suffix = f"-ps{int(params['stretch']) if params['stretch'] == int(params['stretch']) else params['stretch']}x" if params["stretch"] > 1 else "-traite"
-    stem = payload.get("name") or f"{wav_path.stem}{suffix}"
-    output_name = _unique_audio_name(stem)
-    root = sounds_dir()
+    source, params = _validate_process_params(payload)
+    stretch = params.get("stretch", 1)
+    suffix = f"-ps{stretch:g}x" if stretch > 1 else "-processed"
+    output = _unique_audio_name(payload.get("name") or f"{Path(source).stem}{suffix}")
     with RENDER_SLOTS:
-        if HAS_PAULSTRETCH or wav_path.stat().st_size <= 8 * 1024 * 1024:
-            try:
-                analysis = AudioEngine(root).process_audio(
-                    params["source"], output_name, **_process_engine_kwargs(params)
-                )
-                return {"path": output_name, "name": Path(output_name).stem, "hasRecipe": False, "analysis": analysis}
-            except ValueError as error:
-                if "30 seconds" not in str(error) and "8 MiB" not in str(error):
-                    raise
-        samples, rate = _read_pcm16_wav(wav_path)
-        processed = _apply_process_samples(samples, rate, params)
-        target = root / output_name
-        _write_pcm16_wav(target, processed, rate)
-        analysis = _measure_samples(processed, rate, str(target))
-        return {"path": output_name, "name": target.stem, "hasRecipe": False, "analysis": analysis}
+        analysis = AudioEngine(sounds_dir()).process_audio(source, output, **params)
+    return {"path": output, "name": Path(output).stem, "hasRecipe": False, "analysis": analysis}
 
 
 def render_recipe_save(payload):
-    _fields(payload, "recipe", "la sauvegarde de recette", "name")
+    _fields(payload, "recipe", "the recipe save request", "name")
     recipe = payload["recipe"]
     _recipe_json(recipe)
-    output_name = _unique_audio_name(payload.get("name") or "synthese")
-    root = sounds_dir()
+    output_name = _unique_audio_name(payload.get("name") or "synthesis")
     with RENDER_SLOTS:
-        analysis = AudioEngine(root).render_recipe(recipe, output_name)
-    sidecar = (root / output_name).with_suffix(".json")
-    _write_sidecar_json(sidecar, recipe)
+        analysis = AudioEngine(sounds_dir()).render_recipe(recipe, output_name, save_recipe=True)
     return {"path": output_name, "name": Path(output_name).stem, "hasRecipe": True, "analysis": analysis}
 
 
 def _engine_capabilities():
     return {
         "materials": list(MATERIALS),
-        "layerAutomation": HAS_LAYER_AUTOMATION,
-        "paulstretch": HAS_PAULSTRETCH,
+        "layerAutomation": True,
+        "paulstretch": True,
         "maxTracks": MAX_TRACKS,
         "maxBars": MAX_BARS,
     }
@@ -797,19 +625,19 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _read_json(self, limit):
         if self.headers.get_content_type() != "application/json":
-            raise RequestError(415, "Envoie un document application/json.")
+            raise RequestError(415, "The request must use application/json.")
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError as error:
-            raise RequestError(411, "La taille du document est requise.") from error
+            raise RequestError(411, "The request requires a Content-Length header.") from error
         if not 0 < length <= limit:
-            raise RequestError(413, "La taille du document est invalide.")
+            raise RequestError(413, "Invalid request size.")
         raw = self.rfile.read(length)
-        _check(len(raw) == length, "Document JSON incomplet.")
+        _check(len(raw) == length, "Incomplete JSON document.")
         try:
             return json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError) as error:
-            raise ValueError("Document JSON invalide.") from error
+            raise ValueError("Invalid JSON document.") from error
 
     def _handle(self, endpoint):
         try:
@@ -820,24 +648,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                 allowed.update(("127.0.0.1", "localhost"))
             origin = self.headers.get("Origin")
             if host not in allowed or (origin is not None and origin != f"http://{host}"):
-                raise RequestError(403, "Cette interface est accessible depuis son adresse locale.")
+                raise RequestError(403, "Use the local Studio address to access this interface.")
             target = urlsplit(self.path)
             if target.scheme or target.netloc:
-                raise RequestError(400, "Adresse de requête invalide.")
+                raise RequestError(400, "Invalid request URL.")
             endpoint(target)
         except RequestError as error:
             self._json(error.status, {"error": str(error)})
         except ProjectConflict as error:
             self._json(409, {"error": str(error)})
         except FileNotFoundError:
-            self._json(404, {"error": "Fichier ou session introuvable."})
+            self._json(404, {"error": "File or project not found."})
         except ValueError as error:
             self._json(400, {"error": str(error)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
         except OSError as error:
             self.log_error("Operation failed: %s", error)
-            self._json(500, {"error": "Impossible de lire ou d’écrire les données locales."})
+            self._json(500, {"error": "Unable to read or write local data."})
 
     def do_GET(self):
         self._handle(self._get)
@@ -854,37 +682,66 @@ class StudioHandler(BaseHTTPRequestHandler):
                 data["presetDetails"] = dict(PRESETS)
                 data["capabilities"] = _engine_capabilities()
             self._json(200, data)
+        elif path == "/api/live-bank":
+            query = parse_qs(target.query).get("project", [])
+            _check(len(query) == 1, "Specify exactly one project.")
+            self._json(200, live_bank.read(projects_dir(), read_project(query[0])))
         elif path == "/api/projects":
             self._json(200, {"projects": list_projects()})
         elif path.startswith("/api/projects/"):
             self._json(200, read_project(path.removeprefix("/api/projects/")))
-        elif path in ("/api/sound", "/api/sound-recipe"):
+        elif path in ("/api/sound", "/api/sound-recipe", "/api/sound-trace"):
             query = parse_qs(target.query).get("path", [])
-            _check(len(query) == 1, "Un chemin WAV est requis.")
+            _check(len(query) == 1, "A WAV path is required.")
+            if path == "/api/sound-trace":
+                self._json(200, read_sound_trace(query[0]))
+                return
             if path == "/api/sound-recipe":
                 self._json(200, read_sound_recipe(query[0]))
                 return
-            sound = _sound_path(query[0])
-            if not sound.is_file():
-                raise FileNotFoundError
-            with sound.open("rb") as file:
-                info = os.fstat(file.fileno())
-                _check(S_ISREG(info.st_mode) and 44 <= info.st_size <= MAX_WAV_BYTES,
-                       "Le fichier WAV doit faire au plus 64 Mio.")
-                self._headers(200, "audio/wav", info.st_size)
+            with _open_wav(query[0]) as (file, size):
+                self._headers(200, "audio/wav", size)
                 copyfileobj(file, self.wfile)
         else:
-            raise RequestError(404, "Adresse introuvable.")
+            raise RequestError(404, "Endpoint not found.")
 
     def do_POST(self):
         self._handle(self._post)
 
+    def _wiim(self, path):
+        if path == "/api/wiim/audio":
+            # Keep the per-tab credential out of URLs and access logs.
+            if self.headers.get_content_type() != "application/octet-stream":
+                raise RequestError(415, "A binary audio stream is required.")
+            if self.headers.get("Content-Length") != "23040":
+                raise RequestError(400, "Invalid audio block.")
+            data = self.rfile.read(23040)
+            _check(len(data) == 23040, "Incomplete audio block.")
+            return WIIM.send(self.headers.get("X-Studio-Session"), data)
+        body = self._read_json(512)
+        if path == "/api/wiim/devices":
+            _fields(body, "", "WiiM discovery")
+            return WIIM.devices()
+        if path == "/api/wiim/connect":
+            _fields(body, "ip", "the WiiM player")
+            _check(isinstance(body["ip"], str), "Invalid WiiM address.")
+            return WIIM.connect(body["ip"])
+        if path == "/api/wiim/stop":
+            _fields(body, "session", "WiiM output")
+            return WIIM.stop(body["session"])
+        raise RequestError(404, "Endpoint not found.")
+
     def _post(self, target):
-        if target.path == "/api/projects":
+        if target.path == "/api/live/midi":
+            self._json(200, live_midi.handle(self._read_json(1024)))
+        elif target.path.startswith("/api/wiim/"):
+            self._json(200, self._wiim(target.path))
+        elif target.path == "/api/projects":
             self._json(201, create_project(self._read_json(MAX_PROJECT_BYTES)))
         elif target.path == "/api/render":
             recipe = self._read_json(MAX_RECIPE_BYTES)
-            self._send(200, _render(_recipe_json(recipe)), "audio/wav")
+            wav, _ = _render(_recipe_json(recipe))
+            self._send(200, wav, "audio/wav")
         elif target.path == "/api/render-save":
             self._json(201, render_recipe_save(self._read_json(MAX_RECIPE_BYTES)))
         elif target.path == "/api/analyze":
@@ -894,32 +751,36 @@ class StudioHandler(BaseHTTPRequestHandler):
         elif target.path == "/api/process-apply":
             self._json(201, process_wav_save(self._read_json(MAX_RECIPE_BYTES)))
         else:
-            raise RequestError(404, "Adresse introuvable.")
+            raise RequestError(404, "Endpoint not found.")
+
+    def log_request(self, code="-", size="-"):
+        if getattr(self, "path", "") not in ("/api/wiim/audio", "/api/live/midi") or code != 200:
+            super().log_request(code, size)
 
     def do_PUT(self):
         self._handle(self._put)
 
     def _put(self, target):
         if not target.path.startswith("/api/projects/"):
-            raise RequestError(404, "Adresse introuvable.")
+            raise RequestError(404, "Endpoint not found.")
         identifier = target.path.removeprefix("/api/projects/")
         self._json(200, update_project(identifier, self._read_json(MAX_PROJECT_BYTES)))
 
 
 def main():
-    parser = ArgumentParser(description="Lancer Antipode Studio en local.")
+    parser = ArgumentParser(description="Run Antipode Studio locally.")
     parser.add_argument("--port", type=int, default=4318)
-    parser.add_argument("--open", action="store_true", help="Ouvrir l’interface dans le navigateur.")
+    parser.add_argument("--open", action="store_true", help="Open Studio in the browser.")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
-        parser.error("Le port doit être compris entre 0 et 65535.")
+        parser.error("The port must be between 0 and 65535.")
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), StudioHandler)
     except OSError as error:
         if error.errno == EADDRINUSE and args.open and _studio_running(args.port):
             webbrowser.open(f"http://127.0.0.1:{args.port}")
             return
-        parser.exit(1, f"Impossible de démarrer Antipode Studio sur le port {args.port} : {error.strerror}.\n")
+        parser.exit(1, f"Could not start Antipode Studio on port {args.port}. {error.strerror}.\n")
     with server:
         url = f"http://127.0.0.1:{server.server_port}"
         print(f"Antipode Studio · {url}", flush=True)
@@ -929,6 +790,8 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            live_midi.close()
 
 
 def _studio_running(port):

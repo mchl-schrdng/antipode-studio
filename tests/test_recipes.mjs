@@ -1,7 +1,7 @@
 // Run with node --test test_recipes.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRecipeEditor } from './web/recipes.js';
+import { createRecipeEditor } from '../web/recipes.js';
 
 test('edits the selected layer, preserves the source on failure, and promotes a WAV only after editing', async () => {
   const controls = new Map();

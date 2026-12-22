@@ -1,15 +1,19 @@
+import { createModeSwitch } from './shell.js';
 import { createLibrary } from './library.js';
+import { setupWiiM } from './wiim.js';
 import { createEffectsEditor } from './effects.js';
 import { createRecipeEditor } from './recipes.js';
 import { createSoundStudio } from './sound-studio.js';
 import { StudioAudio, barSeconds, drawWave } from './audio.js';
-import { trackCurves, curveHeight, formatCurveValue } from './timeline-curves.js';
+import { createTimeline } from './timeline.js';
+import { createSourceView } from './source-view.js';
 
 const $ = id => document.getElementById(id);
 const audio = new StudioAudio();
+let navigation;
 const number = (value, min, max) => Math.min(max, Math.max(min, Number(value)));
 const toSeconds = (project, bars = project.bars) => barSeconds(project) * bars;
-const TRACK_PALETTE = ['#eb4b36', '#8ebaa3', '#d4b383', '#8ca7cd', '#d97c66', '#89b7bb', '#c4b885', '#a9897b'];
+const TRACK_PALETTE = ['#ec876a', '#87cbbb', '#d9be80', '#8caecf', '#df9478', '#91bdb5', '#dfbc84', '#99b7d9', '#d88873', '#7fb7ad'];
 
 function readPref(key, fallback) {
   try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
@@ -30,7 +34,7 @@ let renderRecipeEditor, renderEffects, soundStudio;
 let soloPlaying = false, auditionFrame;
 let trackDensity = ['compact', 'normal', 'large'].includes(readPref('antipode.studio.density', 'normal'))
   ? readPref('antipode.studio.density', 'normal') : 'normal';
-let showCurves = readPref('antipode.studio.curves', 'shown') !== 'hidden';
+let timelineView, sourceView;
 
 function status(message, error = false) {
   $('status').textContent = message;
@@ -65,12 +69,12 @@ function recipe(duration, layers, effects, seed = 43, peak_db = -8) {
 
 function demo() {
   const bar = 2.5;
-  const nappe = recipe(10, [
+  const pad = recipe(10, [
     { preset: 'drone', note: 'D2', duration: 9.99, level_db: -13, fade_in: .6, fade_out: 1.05, lowpass_hz: 1150 },
     { preset: 'pad', note: 'A2', duration: 9.99, level_db: -20, pan: -.36, pan_end: .25, fade_in: 1.1, fade_out: 1.8 },
     { preset: 'choir', note: 'F3', start: 2.5, duration: 6.8, level_db: -23, pan: .35, fade_in: 1.5, fade_out: 1.7 },
   ], { lowpass_hz: 3900, reverb_mix: .15, reverb_seconds: 1.7 });
-  const verre = recipe(5, [
+  const glass = recipe(5, [
     { preset: 'glass', note: 'D5', start: .32, duration: 2.2, level_db: -15, pan: -.35, pan_end: .14 },
     { preset: 'glass', note: 'A4', start: 1.92, duration: 2.2, level_db: -20, pan: .36 },
     { preset: 'pluck', note: 'C5', start: 3.44, duration: 1.35, level_db: -22, pan: .18 },
@@ -86,11 +90,11 @@ function demo() {
     { preset: 'metal', frequency: 151, start: 1.5, duration: 2.6, level_db: -28, pan: .46 },
   ], { lowpass_hz: 3200, reverb_mix: .26, reverb_seconds: 1.3 }, 92);
   return {
-    title: 'Marée basse', bpm: 96, bars: 8,
+    title: 'Low Tide', bpm: 96, bars: 8,
     tracks: [
-      makeTrack('Nappe', nappe, 4, [0, 4], { gainDb: -7, cutoff: 3600 }),
-      makeTrack('Verre', verre, 2, [2, 4, 6], { gainDb: -9, pan: .11, cutoff: 5200 }),
-      makeTrack('Impulsion', pulse, 1, [2, 3, 4, 5, 6], { gainDb: -11, cutoff: 2400 }),
+      makeTrack('Pad', pad, 4, [0, 4], { gainDb: -7, cutoff: 3600 }),
+      makeTrack('Glass', glass, 2, [2, 4, 6], { gainDb: -9, pan: .11, cutoff: 5200 }),
+      makeTrack('Pulse', pulse, 1, [2, 3, 4, 5, 6], { gainDb: -11, cutoff: 2400 }),
       makeTrack('Grain', grain, 2, [0, 6], { gainDb: -15, pan: -.19, cutoff: 4200 }),
     ],
   };
@@ -175,7 +179,7 @@ function moveTrack(trackId, targetIndex) {
 
 function duplicateTrack(trackId) {
   if (project.tracks.length >= maxTracks()) {
-    status(`Ce projet contient déjà ${maxTracks()} pistes.`, true);
+    status(`This project already has ${maxTracks()} tracks.`, true);
     return;
   }
   const index = project.tracks.findIndex(track => track.id === trackId);
@@ -184,7 +188,7 @@ function duplicateTrack(trackId) {
   const original = project.tracks[index];
   const copy = structuredClone(original);
   copy.id = crypto.randomUUID();
-  copy.name = (original.name.slice(0, 92) + ' (copie)').slice(0, 100);
+  copy.name = (original.name.slice(0, 92) + ' (copy)').slice(0, 100);
   project.tracks.splice(index + 1, 0, copy);
   selected = copy.id;
   selectedStart = copy.starts[0] ?? null;
@@ -193,19 +197,16 @@ function duplicateTrack(trackId) {
   inspector();
   restart();
   changed();
-  status('Piste dupliquée');
+  status('Track duplicated');
 }
 
 function applyTimelineView() {
   const timeline = $('timeline');
   timeline.dataset.density = trackDensity;
-  timeline.dataset.curves = showCurves ? 'shown' : 'hidden';
   for (const btn of document.querySelectorAll('[data-density]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.density === trackDensity));
   }
-  $('toggle-curves').setAttribute('aria-pressed', String(showCurves));
   writePref('antipode.studio.density', trackDensity);
-  writePref('antipode.studio.curves', showCurves ? 'shown' : 'hidden');
   requestAnimationFrame(() => refreshWaveforms());
 }
 
@@ -228,36 +229,34 @@ function arrangementWithoutEffects(song) {
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 }
 
-async function adoptTrackEffects(summary) {
+function adoptTrackEffects(latest) {
   const current = project;
-  if (dirty || saveTask || renderEffects.busy?.() || renderRecipeEditor.busy()) return false;
-  if (pendingRemote?.id !== current.id || pendingRemote.revision !== summary.revision) {
-    pendingRemote = await api('projects/' + current.id);
-  }
-  if (project !== current || switching || dirty || saveTask || current.revision >= pendingRemote.revision ||
-      renderEffects.busy?.() || renderRecipeEditor.busy() ||
-      arrangementWithoutEffects(current) !== arrangementWithoutEffects(pendingRemote)) return false;
+  if (current.id !== latest.id || dirty || saveTask || renderEffects.busy() || renderRecipeEditor.busy() ||
+      latest.revision <= current.revision ||
+      arrangementWithoutEffects(current) !== arrangementWithoutEffects(latest)) return false;
   for (let index = 0; index < current.tracks.length; index++) {
     const track = current.tracks[index];
-    const updated = pendingRemote.tracks[index].fx;
+    const updated = latest.tracks[index].fx;
     if (JSON.stringify(track.fx) === JSON.stringify(updated)) continue;
     if (updated === undefined) delete track.fx;
-    else track.fx = structuredClone(updated);
-    updateTrackCurves(track, true);
-    audio.update(soloPlaying && track.id === selected ? { ...track, muted: false } : track);
+    else track.fx = updated;
+    updateTrackEffects(track);
+    monitorTrack(track);
   }
-  current.revision = pendingRemote.revision;
+  current.revision = latest.revision;
   pendingRemote = null;
   recordHistory();
   renderEffects();
-  status('Réglages de pistes synchronisés');
+  status('Track settings synced');
   return true;
 }
 
 async function refreshLibrary(notify = false, projectsOnly = false) {
-  if (refreshTask) {
+  if (switching) return;
+  while (refreshTask) {
     if (projectsOnly) return refreshTask;
     await refreshTask;
+    if (switching) return;
   }
   refreshTask = (async () => {
     const current = project;
@@ -272,23 +271,26 @@ async function refreshLibrary(notify = false, projectsOnly = false) {
     if (projectsChanged) fillProjects();
     if (soundsChanged || notify) {
       renderLibrary();
-      if (soundsChanged) project.tracks.forEach(track => updateTrackCurves(track));
+      timelineView.rebuild(project, library.sounds, selected, notify);
       if (!renderRecipeEditor.busy()) renderRecipeEditor();
       for (const [id, entry] of sources) if (entry.error) sources.delete(id);
       loadSources();
     }
     if (remote?.revision > project.revision && !saveTask) {
-      const adopted = await adoptTrackEffects(remote);
-      if (switching || current !== project) return;
-      externalProject = adopted ? (added ?? null) : remote;
+      if (pendingRemote?.id !== remote.id || pendingRemote.revision !== remote.revision) {
+        const latest = await api('projects/' + remote.id);
+        if (switching || current !== project || remote.id !== project.id) return;
+        pendingRemote = latest;
+      }
+      externalProject = adoptTrackEffects(pendingRemote) ? (added ?? null) : remote;
     }
     else if (added) externalProject = added;
     else if (externalProject?.id === project.id && remote?.revision <= project.revision) externalProject = null;
     const button = $('agent-update');
     button.hidden = !externalProject;
     if (externalProject) button.textContent = externalProject.id === project.id
-      ? 'Charger la nouvelle version' : 'Ouvrir « ' + externalProject.title + ' »';
-    if (notify) status('Bibliothèque actualisée');
+      ? 'Load latest version' : 'Open “' + externalProject.title + '”';
+    if (notify) status('Library refreshed');
   })().finally(() => { refreshTask = null; });
   return refreshTask;
 }
@@ -299,8 +301,9 @@ function fillProjects() {
 
 function rememberProject(result) {
   const url = new URL(location.href);
-  if (url.searchParams.get('projet') !== result.id) {
-    url.searchParams.set('projet', result.id);
+  if (url.searchParams.get('project') !== result.id) {
+    url.searchParams.delete('projet');
+    url.searchParams.set('project', result.id);
     history.replaceState(null, '', url);
   }
   const existing = library.projects.find(entry => entry.id === result.id);
@@ -373,7 +376,7 @@ function restoreHistory(from, to) {
 function scheduleSave() {
   dirty = true;
   clearTimeout(timer);
-  status('Modifications en cours…');
+  status('Saving changes…');
   timer = setTimeout(action(save), 400);
 }
 
@@ -390,20 +393,25 @@ async function save() {
         const saved = await api('projects/' + snapshot.id, snapshot, 'PUT');
         project.revision = saved.revision;
         rememberProject(saved);
-        if (!dirty) status('Enregistré sur ce Mac');
+        if (!dirty) status('Saved on this Mac');
       } catch (error) {
         if (error.status !== 409) {
           dirty = true;
           throw error;
         }
         try {
-          const title = (project.title.slice(0, 92) + ' (copie)');
+          const originalTitle = project.title;
+          const title = originalTitle.slice(0, 93) + ' (copy)';
           const copy = await api('projects', { title, bpm: project.bpm, bars: project.bars, tracks: project.tracks });
-          Object.assign(project, { id: copy.id, title, revision: copy.revision });
-          resetHistory();
-          $('title').value = title;
+          project.id = copy.id;
+          project.revision = copy.revision;
+          if (project.title === originalTitle) {
+            project.title = title;
+            if (document.activeElement !== $('title')) $('title').value = title;
+          }
+          currentDraft = projectDraft();
           rememberProject(copy);
-          if (!dirty) status('Projet modifié ailleurs · tes changements sont dans une copie');
+          if (!dirty) status('This project changed elsewhere. Your edits were saved to a copy.');
         } catch (copyError) {
           dirty = true;
           throw copyError;
@@ -452,146 +460,70 @@ async function ready() {
   }
 }
 
-let fitArrangement = true;
+let zoomFactor = 1;
 
 function scaleTimeline() {
   if (!project) return;
-  const timeline = $('timeline'), zoom = $('timeline-zoom');
-  const available = timeline.parentElement.clientWidth - timeline.querySelector('.ruler-label').offsetWidth;
-  const long = project.bars * 32 > available, overview = long && fitArrangement;
-  timeline.classList.toggle('overview', overview);
-  zoom.hidden = !long;
-  zoom.previousElementSibling.hidden = long;
-  zoom.setAttribute('aria-pressed', String(overview));
-  zoom.title = overview ? 'Afficher les mesures en détail' : 'Voir le morceau en entier';
-  const stride = overview ? 2 ** Math.max(0, Math.ceil(Math.log2(34 * project.bars / Math.max(1, available)))) : 1;
+  const timeline = $('timeline');
+  const label = timeline.querySelector('.ruler-label').offsetWidth;
+  const available = Math.max(1, timeline.parentElement.clientWidth - label);
+  const maxZoom = Math.max(1, Math.min(8192, project.bars * 128) / available);
+  zoomFactor = Math.max(1, Math.min(zoomFactor, maxZoom));
+  $('zoom-out').disabled = zoomFactor === 1;
+  $('zoom-in').disabled = zoomFactor === maxZoom;
+  const span = Math.round(available * zoomFactor);
+  timeline.style.width = (span + label) + 'px';
+  timelineView.updateWindow();
+  const stride = 2 ** Math.max(0, Math.ceil(Math.log2(34 * project.bars / span)));
+  timeline.classList.toggle('overview', stride > 1);
   timeline.style.setProperty('--grid-stride', stride);
   [...$('ruler').children].forEach((tick, i) => tick.classList.toggle('major', i % stride === 0));
 }
 
-const svgNS = 'http://www.w3.org/2000/svg';
-const graphLanes = new WeakMap();
-const curveY = (lane, value) => 27 - 22 * curveHeight(lane, value);
-
-function laneGraph(track, lane, overlay) {
-  const graph = document.createElementNS(svgNS, 'svg');
-  graph.classList.add(overlay ? 'level-envelope' : 'lane-graph');
-  graph.setAttribute('viewBox', '0 0 1000 32');
-  graph.setAttribute('preserveAspectRatio', 'none');
-  graph.setAttribute('role', 'img');
-  graph.setAttribute('aria-label', track.name + ' · ' + lane.label + (lane.source === 'void' ? ' · VOID' : ' · Studio'));
-  graphLanes.set(graph, lane);
-  const paths = [], dots = [];
-  for (const segment of lane.segments) {
-    const coords = segment.map(point => (point.beat / (project.bars * 4) * 1000).toFixed(3) +
-      ' ' + curveY(lane, point.value).toFixed(3));
-    paths.push('M' + coords.join(' L'));
-    for (const coordinate of coords) dots.push('M' + coordinate + 'l0 .001');
-  }
-  for (const [cls, data] of [['curve-line', paths], ['curve-points', dots]]) {
-    const path = document.createElementNS(svgNS, 'path');
-    path.classList.add(cls);
-    path.setAttribute('d', data.join(' '));
-    graph.append(path);
-  }
-  return graph;
+function resizeTimeline() {
+  if (!project) return;
+  scaleTimeline();
+  refreshWaveforms();
+  paintTime();
 }
 
-function readCurvePoint(event) {
-  const tip = $('curve-readout');
-  const area = event.target.closest('.lane-graph, .track-grid');
-  const graph = area?.matches('.lane-graph') ? area : area?.querySelector('.level-envelope');
-  const lane = graphLanes.get(graph);
-  if (!lane || event.pointerType === 'touch' || event.buttons) { tip.hidden = true; return; }
-  const bounds = graph.getBoundingClientRect(), beats = project.bars * 4;
-  const beat = (event.clientX - bounds.left) / bounds.width * beats;
-  const reach = 9 * beats / bounds.width;
-  let nearest, distance = 9;
-  for (const segment of lane.segments) {
-    if (beat + reach < segment[0].beat || beat - reach > segment.at(-1).beat) continue;
-    for (const point of segment) {
-      if (Math.abs(point.beat - beat) > reach) continue;
-      const x = bounds.left + point.beat / beats * bounds.width;
-      const y = bounds.top + curveY(lane, point.value) / 32 * bounds.height;
-      const d = Math.hypot(x - event.clientX, y - event.clientY);
-      if (d < distance) { distance = d; nearest = point; }
-    }
-  }
-  if (!nearest) { tip.hidden = true; return; }
-  const tenths = Math.round(600 * nearest.beat / project.bpm);
-  const time = Math.floor(tenths / 600) + ':' + String(Math.floor(tenths / 10) % 60).padStart(2, '0') + ',' + tenths % 10;
-  tip.textContent = lane.label + ' · ' + time + ' · ' + formatCurveValue(lane, nearest.value);
-  tip.hidden = false;
-  tip.style.left = Math.max(4, Math.min(event.clientX + 10, innerWidth - tip.offsetWidth - 4)) + 'px';
-  tip.style.top = (event.clientY > tip.offsetHeight + 12 ? event.clientY - tip.offsetHeight - 8 : event.clientY + 12) + 'px';
+function zoomTo(factor) {
+  const view = $('timeline').parentElement;
+  const width = view.clientWidth - $('timeline').querySelector('.ruler-label').offsetWidth;
+  const progress = position / toSeconds(project);
+  const anchor = width * zoomFactor * progress - view.scrollLeft;
+  zoomFactor = factor;
+  resizeTimeline();
+  view.scrollLeft = zoomFactor === 1 ? 0 :
+    width * zoomFactor * progress - (anchor >= 0 && anchor <= width ? anchor : width / 2);
 }
 
 function hasVolumeAutomation(track) {
   return Boolean(track?.fx?.automation?.volume?.length) || (track?.fx?.volume !== undefined && track.fx.volume < 0.999);
 }
 
-function openVolumeCurve(track) {
-  selectTrack(track.id, selected === track.id ? selectedStart : null);
-  $('effects-tab').click();
-  renderEffects.selectLane('volume');
-  $('fx-volume')?.focus();
+function editSetting(track, tab, key) {
+  if (selected !== track.id) selectTrack(track.id);
+  if (tab === 'details') {
+    timelineView.showPanel(true);
+    return;
+  }
+  $(tab + '-tab').click();
+  if (tab === 'effects') renderEffects.selectLane(key);
+  const control = tab === 'effects' ? $('fx-' + key) : tab === 'mix' ? $(key) : $('recipe-tab');
+  control?.focus({preventScroll: true});
+  $('inspector').scrollIntoView({block: 'nearest'});
 }
 
-function updateTrackCurves(track, studioOnly = false) {
+function openVolumeCurve(track) {
+  editSetting(track, 'effects', 'volume');
+}
+
+function updateTrackEffects(track) {
   const row = $('tracks').querySelector('.track[data-id="' + track.id + '"]');
-  if (!row) return;
-  const volBtn = row.querySelector('.track-vol');
-  if (volBtn) volBtn.setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
-  if (track.id === selected) $('mix-volume-curve')?.setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
-  const group = row.querySelector('.track-curves'), grid = row.querySelector('.track-grid');
-  const focused = group.contains(document.activeElement) ? document.activeElement.dataset.laneKey : null;
-  if (studioOnly) group.querySelectorAll('[data-source="studio"]').forEach(lane => lane.remove());
-  else {
-    group.replaceChildren();
-    grid.querySelector('.level-envelope')?.remove();
-    row.querySelector('.track-source-kind').textContent = track.source.kind === 'recipe' ? 'Recette' : 'WAV';
-  }
-  const original = !studioOnly && track.source.kind === 'wav'
-    ? library.sounds.find(sound => sound.path === track.source.path)?.voidCurves : null;
-  for (const lane of trackCurves(project, track, original)) {
-    if (lane.source === 'void' && lane.key === 'level') {
-      grid.append(laneGraph(track, lane, true));
-      row.querySelector('.track-source-kind').textContent = 'WAV · Niveau VOID';
-      continue;
-    }
-    const editable = lane.source === 'studio';
-    const subrow = document.createElement('div');
-    subrow.className = 'timeline-lane';
-    subrow.dataset.source = lane.source;
-    subrow.dataset.lane = lane.key;
-    const label = document.createElement(editable ? 'button' : 'div');
-    label.className = 'lane-label';
-    const title = document.createElement('span'), range = document.createElement('small');
-    title.textContent = lane.label;
-    range.textContent = formatCurveValue(lane, lane.min) + (lane.min === lane.max ? '' : ' – ' + formatCurveValue(lane, lane.max));
-    label.append(title, range);
-    const graph = laneGraph(track, lane, false);
-    if (editable) {
-      label.type = 'button';
-      label.dataset.track = track.id;
-      label.dataset.laneKey = lane.key;
-      label.setAttribute('aria-label', 'Modifier ' + lane.label + ' sur ' + track.name);
-      label.title = 'Modifier cette automation dans Effets';
-      graph.onclick = label.onclick = () => {
-        selectTrack(track.id, selected === track.id ? selectedStart : null);
-        $('effects-tab').click();
-        renderEffects.selectLane(lane.key);
-        $('fx-' + lane.key).focus();
-      };
-    } else {
-      label.title = lane.label + ' · courbe VOID intégrée au WAV · ' + range.textContent;
-    }
-    subrow.append(label, graph);
-    group.append(subrow);
-  }
-  if (focused) {
-    (group.querySelector('[data-lane-key="' + focused + '"]') ?? row.querySelector('.track-name')).focus({preventScroll: true});
-  }
+  row?.querySelector('.track-vol').setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
+  if (track.id === selected) $('mix-volume-curve').setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
+  timelineView.refreshMix(track);
 }
 
 function renderTimeline() {
@@ -613,7 +545,7 @@ function renderTimeline() {
     const text = document.createElement('span');
     text.textContent = String(bar + 1).padStart(2, '0');
     tick.append(text);
-    tick.setAttribute('aria-label', 'Aller à la mesure ' + (bar + 1));
+    tick.setAttribute('aria-label', 'Go to bar ' + (bar + 1));
     tick.addEventListener('click', () => seek(toSeconds(project, bar)));
     $('ruler').append(tick);
   }
@@ -634,7 +566,7 @@ function renderTimeline() {
     const grip = document.createElement('span');
     grip.className = 'track-grip';
     grip.setAttribute('aria-hidden', 'true');
-    grip.title = 'Glisser pour réordonner · Alt+↑/↓';
+    grip.title = 'Drag to reorder · Alt+↑/↓';
     grip.textContent = '⋮⋮';
 
     const name = document.createElement('button');
@@ -647,12 +579,20 @@ function renderTimeline() {
     indexLabel.textContent = String(index + 1).padStart(2, '0');
     const nameText = document.createElement('span');
     nameText.className = 'track-text';
-    nameText.textContent = track.name;
+    nameText.textContent = track.name.replace(/^\d{2}\s+(?=\S)/, '').replace(' — ', ' · ');
+    name.setAttribute('aria-label', track.name);
     const sourceKind = document.createElement('span');
     sourceKind.className = 'track-source-kind';
-    sourceKind.textContent = track.source.kind === 'recipe' ? 'Recette' : 'WAV';
-    name.append(indexLabel, nameText, sourceKind);
-    name.addEventListener('click', () => selectTrack(track.id));
+    const count = document.createElement('span');
+    count.className = 'track-curve-count';
+    const mix = document.createElement('span');
+    mix.className = 'track-mix';
+    name.append(indexLabel, nameText, count, sourceKind, mix);
+    name.addEventListener('click', () => {
+      selectTrack(track.id);
+      timelineView.showPanel(true);
+      timelineView.revealTrack();
+    });
 
     const quick = document.createElement('div');
     quick.className = 'track-quick';
@@ -660,8 +600,8 @@ function renderTimeline() {
     muteBtn.type = 'button';
     muteBtn.className = 'track-quick-btn track-mute';
     muteBtn.textContent = 'M';
-    muteBtn.title = 'Couper le son de la piste';
-    muteBtn.setAttribute('aria-label', 'Muet · ' + track.name);
+    muteBtn.title = 'Mute this track';
+    muteBtn.setAttribute('aria-label', 'Mute · ' + track.name);
     muteBtn.setAttribute('aria-pressed', String(track.muted));
     muteBtn.addEventListener('click', event => { event.stopPropagation(); toggleMute(track); });
 
@@ -669,7 +609,7 @@ function renderTimeline() {
     soloBtn.type = 'button';
     soloBtn.className = 'track-quick-btn track-solo';
     soloBtn.textContent = 'S';
-    soloBtn.title = 'Écouter cette piste seule';
+    soloBtn.title = 'Solo this track';
     soloBtn.setAttribute('aria-label', 'Solo · ' + track.name);
     soloBtn.setAttribute('aria-pressed', String(isSolo));
     soloBtn.addEventListener('click', event => { event.stopPropagation(); toggleSolo(track.id); });
@@ -678,8 +618,8 @@ function renderTimeline() {
     volBtn.type = 'button';
     volBtn.className = 'track-quick-btn track-vol';
     volBtn.textContent = 'V';
-    volBtn.title = 'Courbe Volume sur la timeline';
-    volBtn.setAttribute('aria-label', 'Courbe Volume · ' + track.name);
+    volBtn.title = 'Edit the volume curve on the timeline';
+    volBtn.setAttribute('aria-label', 'Volume curve · ' + track.name);
     volBtn.setAttribute('aria-pressed', String(hasVolumeAutomation(track)));
     volBtn.addEventListener('click', event => { event.stopPropagation(); openVolumeCurve(track); });
     quick.append(volBtn, muteBtn, soloBtn);
@@ -740,8 +680,8 @@ function renderTimeline() {
       clip.dataset.bar = start;
       clip.style.gridColumn = (start + 1) + ' / span ' + Math.ceil(length);
       clip.setAttribute('aria-pressed', String(active && track.id === selected && start === selectedStart));
-      clip.setAttribute('aria-label', (active ? 'Sélectionner' : 'Placer') + ' la boucle « ' + track.name + ' » à la mesure ' + (start + 1));
-      clip.title = active ? 'Sélectionner ou déplacer la boucle · Option pour copier' : 'Placer la boucle';
+      clip.setAttribute('aria-label', (active ? 'Select' : 'Place') + ' clip “' + track.name + '” at bar ' + (start + 1));
+      clip.title = active ? 'Click to move the playhead · Drag to move the clip · Option-drag to copy' : 'Place clip';
       clip.draggable = active;
       clip.classList.toggle('is-focused', active && track.id === selected && start === selectedStart);
       clip.addEventListener('dragstart', event => {
@@ -769,9 +709,13 @@ function renderTimeline() {
         canvas.setAttribute('aria-hidden', 'true');
         clip.append(canvas);
       }
-      clip.addEventListener('click', () => {
-        if (active) selectTrack(track.id, start);
-        else placeClips(track, [...track.starts, start], start);
+      clip.addEventListener('click', event => {
+        if (!active) return placeClips(track, [...track.starts, start], start);
+        selectTrack(track.id, start);
+        if (event.detail && !event.altKey) {
+          const rect = grid.getBoundingClientRect();
+          seek(toSeconds(project) * number((event.clientX - rect.left) / rect.width, 0, 1));
+        }
       });
       grid.append(clip);
     }
@@ -779,12 +723,12 @@ function renderTimeline() {
     curves.className = 'track-curves';
     row.append(label, grid, curves);
     $('tracks').append(row);
-    updateTrackCurves(track);
   });
+  timelineView.rebuild(project, library.sounds, selected);
   if (!project.tracks.length) {
     const empty = document.createElement('p');
     empty.className = 'empty-arrangement';
-    empty.textContent = 'Choisis une source pour poser ta première boucle.';
+    empty.textContent = 'Choose a source to place your first clip.';
     $('tracks').append(empty);
   }
   if (focusTimeline && focusId) {
@@ -796,7 +740,7 @@ function renderTimeline() {
   updateClipTools();
   syncSoloState();
   if ($('track-count')) {
-    $('track-count').textContent = project.tracks.length + ' / ' + maxTracks() + (project.tracks.length > 1 ? ' pistes' : ' piste');
+    $('track-count').textContent = project.tracks.length + ' / ' + maxTracks() + (project.tracks.length > 1 ? ' tracks' : ' track');
   }
   requestAnimationFrame(() => refreshWaveforms());
   paintTime();
@@ -817,7 +761,7 @@ function updateClipTools() {
   const track = activeTrack();
   if (!track?.starts.includes(selectedStart)) selectedStart = null;
   const chosen = selectedStart !== null;
-  $('clip-selection').textContent = chosen ? track.name + ' · mesure ' + (selectedStart + 1) : 'Sélectionne une boucle';
+  $('clip-selection').textContent = chosen ? track.name + ' · bar ' + (selectedStart + 1) : 'Select a clip';
   $('remove-clip').disabled = !chosen;
   $('repeat-clip').disabled = !chosen || selectedStart + track.loopBars >= project.bars || track.starts.includes(selectedStart + track.loopBars);
 }
@@ -837,6 +781,7 @@ function selectTrack(id, start = null) {
     }
     row.querySelector('.track-name').setAttribute('aria-pressed', String(active));
   }
+  timelineView.select(id);
   inspector();
 }
 
@@ -862,20 +807,21 @@ function refreshWaveforms(id) {
 
 const mixFields = {
   gain: ['gainDb', value => value + ' dB'],
-  pan: ['pan', value => value === 0 ? 'C' : Math.round(Math.abs(value) * 100) + (value < 0 ? ' G' : ' D')],
-  cutoff: ['cutoff', value => value >= 1000 ? (value / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' kHz' : value + ' Hz'],
-  offset: ['offset', value => value.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' s'],
+  pan: ['pan', value => value === 0 ? 'C' : Math.round(Math.abs(value) * 100) + (value < 0 ? ' L' : ' R')],
+  cutoff: ['cutoff', value => value >= 1000 ? (value / 1000).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' kHz' : value + ' Hz'],
+  offset: ['offset', value => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' s'],
 };
 
 function inspector() {
   const track = activeTrack();
   const panel = $('inspector');
   panel.classList.toggle('is-empty', !track);
-  $('selection').textContent = track?.name ?? 'Aucune piste';
+  $('selection').textContent = track?.name ?? 'No track selected';
   panel.querySelectorAll('input, select, button').forEach(control => { control.disabled = !track; });
   renderRecipeEditor();
   renderEffects();
   if (!track) {
+    soundStudio?.syncTrack();
     $('track-name').value = '';
     $('note').value = '';
     for (const name of Object.keys(mixFields)) $('' + name + '-value').textContent = '—';
@@ -883,8 +829,8 @@ function inspector() {
     return;
   }
   $('track-name').value = track.name;
-  const lengths = [...new Set([1, 2, 4, 8, 16, 32, 64, 128, track.loopBars])].sort((a, b) => a - b);
-  selectOptions($('loop-bars'), lengths.map(n => [n, n + (n === 1 ? ' mesure' : ' mesures')]), String(track.loopBars));
+  const lengths = [...new Set([1, 2, 4, 8, 16, 32, 64, 128, 256, track.loopBars])].sort((a, b) => a - b);
+  selectOptions($('loop-bars'), lengths.map(n => [n, n + (n === 1 ? ' bar' : ' bars')]), String(track.loopBars));
   updateOffsetLimit(track);
   for (const [name, [field, format]] of Object.entries(mixFields)) {
     $(name).value = track[field];
@@ -908,8 +854,10 @@ function updateOffsetLimit(track) {
 }
 
 function activate(data) {
+  sourceView.close();
+  timelineView.reset();
+  zoomFactor = 1;
   pause(true);
-  soundStudio?.stopPreview();
   soloTracks.clear();
   project = data;
   resetHistory();
@@ -927,18 +875,18 @@ function activate(data) {
   loadSources();
   renderTimeline();
   inspector();
-  status('Enregistré sur ce Mac');
+  status('Saved on this Mac');
 }
 
 async function openProject(id) {
   if (switching) return;
   switching = true;
-  const studio = document.querySelector('main'), actions = $('project-picker').parentElement;
+  const studio = document.querySelector('main'), actions = $('project-picker').closest('.project-actions');
   studio.inert = actions.inert = true;
   try {
     await save();
     const next = id ? await api('projects/' + id) :
-      await api('projects', { title: 'Sans titre', bpm: 96, bars: 8, tracks: [] });
+      await api('projects', { title: 'Untitled', bpm: 96, bars: 8, tracks: [] });
     activate(next);
   } finally {
     switching = studio.inert = actions.inert = false;
@@ -955,6 +903,9 @@ function paintTime() {
   if (!project) return;
   const beat = position * project.bpm / 60;
   renderEffects?.playhead(beat);
+  timelineView?.paint(beat);
+  const seconds = Math.floor(position);
+  $('clock').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   const bar = Math.floor(beat / 4);
   const fraction = Math.floor((beat - Math.floor(beat)) * 960);
   $('time').textContent = [String(bar + 1).padStart(2, '0'), String(1 + Math.floor(beat % 4)).padStart(2, '0'), String(fraction).padStart(3, '0')].join('.');
@@ -987,8 +938,8 @@ function paintMeter(reset = false) {
 
 function transportState() {
   $('play').setAttribute('aria-pressed', String(playing));
-  $('play').setAttribute('aria-label', playing ? 'Mettre en pause' : 'Lire');
-  $('play').title = playing ? 'Pause · espace' : 'Lire · espace';
+  $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  $('play').title = playing ? 'Pause · Space' : 'Play · Space';
 }
 
 function animate() {
@@ -1002,6 +953,7 @@ function animate() {
 
 function pause(reset = false) {
   playRequest++;
+  soundStudio?.stopPreview();
   stopAudition();
   if (playing) position = audio.position();
   audio.stop();
@@ -1051,7 +1003,7 @@ async function togglePlay() {
 }
 
 function addTrack(name, source, loopBars = 1) {
-  if (project.tracks.length >= maxTracks()) throw new Error(`Ce projet contient déjà ${maxTracks()} pistes.`);
+  if (project.tracks.length >= maxTracks()) throw new Error(`This project already has ${maxTracks()} tracks.`);
   stopAudition();
   const clampedLoop = Math.max(1, Math.min(Math.floor(project.bars), loopBars));
   const track = makeTrack(name.slice(0, 100), source, clampedLoop);
@@ -1067,14 +1019,14 @@ function addTrack(name, source, loopBars = 1) {
 
 async function changeRecipe(track, source) {
   const previous = track.source;
-  status('Rendu de la recette…');
+  status('Rendering recipe…');
   await audio.buffer(source);
   if (!project.tracks.includes(track) || track.source !== previous) return false;
   stopAudition();
   track.source = source;
   soundStudio?.invalidateAnalysis(source);
   loadSources();
-  updateTrackCurves(track);
+  timelineView.refresh(track);
   if (activeTrack() === track) soundStudio?.syncTrack(track);
   changed();
   return true;
@@ -1108,7 +1060,6 @@ function stopAudition() {
 
 async function audition(track, button, seconds) {
   if (auditionButton === button) return stopAudition();
-  soundStudio?.stopPreview();
   pause();
   const request = ++playRequest;
   auditionButton = button;
@@ -1148,7 +1099,68 @@ async function audition(track, button, seconds) {
   }
 }
 
+// Only the mode switch owns the boundary between the two transports.
+// Keep the arrangement mounted so zoom, selection and undo history survive.
+async function enterLive() {
+  if (switching || !project) return;
+  if (renderRecipeEditor.unsaved()) {
+    await renderRecipeEditor.settled();
+    if (renderRecipeEditor.unsaved()) throw Error('Finish editing the recipe before opening Live.');
+  }
+  if (switching) return;
+  switching = true;
+  const studio = document.querySelector('.studio'), topbar = document.querySelector('.topbar');
+  studio.inert = topbar.inert = true;
+  pause();
+  try {
+    await save();
+    // An agent may have saved a mix between the last poll and this click.
+    const latest = await api('projects/' + project.id);
+    if (latest.revision !== project.revision && !adoptTrackEffects(latest)) {
+      throw Error('The arrangement changed. Load the latest version before opening Live.');
+    }
+    const {openLive} = await import('./live/studio.mjs');
+    await openLive({
+      project: structuredClone(project), audio, navigation,
+      async sources() { await ready(); return buffers(); },
+    });
+  } finally {
+    switching = studio.inert = topbar.inert = false;
+    navigation.show(false);
+    const url = new URL(location.href);
+    url.searchParams.delete('mode');
+    history.replaceState(null, '', url);
+    $('open-live').focus({preventScroll: true});
+    resizeTimeline();
+    refreshLibrary(false, true).catch(error => status(error.message, true));
+  }
+}
+
 function setup() {
+  $('check-midi').onclick = action(async () => {
+    const button = $('check-midi');
+    button.disabled = true;
+    try {
+      const {openMidiCheck} = await import('./live/studio.mjs');
+      await openMidiCheck();
+    } finally {
+      button.disabled = false;
+      button.focus({preventScroll: true});
+    }
+  });
+  setupWiiM(audio);
+  sourceView = createSourceView({
+    audio,
+    beforeOpen: pause,
+    report: error => status(error.message || String(error), true),
+  });
+  timelineView = createTimeline({
+    fetchTrace: path => api('sound-trace?' + new URLSearchParams({path})),
+    openSource: action(item => sourceView.open(item)),
+    edit: editSetting, seek, resize: resizeTimeline,
+    initialMode: readPref('antipode.studio.curves', 'shown') === 'hidden' ? 'off' : 'auto',
+    saveMode: mode => writePref('antipode.studio.curves', mode === 'off' ? 'hidden' : 'shown'),
+  });
   $('undo').onclick = () => restoreHistory(undoStack, redoStack);
   $('redo').onclick = () => restoreHistory(redoStack, undoStack);
   document.addEventListener('keydown', event => {
@@ -1167,7 +1179,7 @@ function setup() {
       beat: (playing || soloPlaying ? audio.position() : position) * project.bpm / 60,
     }),
     onPreview: monitorTrack,
-    onEdit(track, gesture) { changed(gesture); monitorTrack(track); updateTrackCurves(track, true); },
+    onEdit(track, gesture) { changed(gesture); monitorTrack(track); updateTrackEffects(track); },
   });
   renderRecipeEditor = createRecipeEditor({
     activeTrack, presets: () => library.presets,
@@ -1181,16 +1193,16 @@ function setup() {
       if (track) void audition(track, $('audition-track'), Infinity).catch(error => status(error.message, true));
     },
     onSaveWav: async (track, recipeData) => {
-      status('Sauvegarde WAV + recette dans la sonothèque…');
+      status('Saving WAV and recipe to the library…');
       const saved = await api('render-save', { recipe: recipeData, name: track.name });
       await refreshLibrary(false, false);
-      status('Son sauvegardé : ' + saved.path);
+      status('Saved sound · ' + saved.path);
     },
     onRender: () => soundStudio?.renderKeyboard(),
   });
   soundStudio = createSoundStudio({
     audio, api, activeTrack,
-    getProject: () => project,
+    getProject: () => switching ? null : project,
     getBarSeconds: () => barSeconds(project),
     getLibrary: () => library,
     getTrackBuffer: id => sources.get(id)?.buffer,
@@ -1205,10 +1217,6 @@ function setup() {
       applyTimelineView();
     });
   }
-  $('toggle-curves').addEventListener('click', () => {
-    showCurves = !showCurves;
-    applyTimelineView();
-  });
   $('solo-clear').addEventListener('click', () => {
     soloTracks.clear();
     syncSoloState();
@@ -1242,7 +1250,7 @@ function setup() {
       const duration = toSeconds(project, 1);
       return recipe(duration, [{ preset, duration, note: 'D3' }]);
     },
-    audition: source => audition(makeTrack('Écoute', source, 8, [0], { gainDb: 0 }), $('audition-sound'), 8),
+    audition: source => audition(makeTrack('Preview', source, 8, [0], { gainDb: 0 }), $('audition-sound'), 8),
   });
   $('audition-track').addEventListener('click', action(() => {
     const track = activeTrack();
@@ -1304,12 +1312,20 @@ function setup() {
   });
   document.addEventListener('keydown', event => {
     if (switching || event.target.closest('dialog[open]')) return;
-    if (['Backspace', 'Delete'].includes(event.key) && selectedStart !== null && event.target.closest('.clip, .timeline-scroll') && !event.repeat) {
+    if (['ArrowLeft', 'ArrowRight'].includes(event.key) && !event.altKey && !event.ctrlKey && !event.metaKey &&
+        (event.target === document.body || event.target.matches('.timeline-scroll, .track-name, #arrangement-map'))) {
+      event.preventDefault();
+      const direction = event.key === 'ArrowLeft' ? -1 : 1;
+      const step = barSeconds(project) / (event.shiftKey ? 1 : 4);
+      timelineView.locate(number(position + direction * step, 0, toSeconds(project)));
+      return;
+    }
+    if (['Backspace', 'Delete'].includes(event.key) && selectedStart !== null && event.target.matches('.clip, .timeline-scroll') && !event.repeat) {
       event.preventDefault();
       $('remove-clip').click();
       return;
     }
-    if (event.code === 'Space' && !event.repeat && (event.target.matches('.clip, .ruler-cell, .track-name') ||
+    if (event.code === 'Space' && !event.repeat && (event.target.matches('.clip, .ruler-cell, .track-name, #arrangement-map') ||
         !event.target.closest('input, select, textarea, button, [contenteditable]'))) {
       event.preventDefault();
       action(togglePlay)();
@@ -1345,8 +1361,11 @@ function setup() {
   });
   for (const name of ['bpm', 'bars']) {
     $(name).addEventListener('change', () => {
-      const input = $(name), step = Number(input.step);
-      if (input.value) project[name] = Math.round(number(input.value, Number(input.min), Number(input.max)) / step) * step;
+      const input = $(name);
+      if (input.value) {
+        const value = number(input.value, Number(input.min), Number(input.max));
+        project[name] = name === 'bars' ? Math.round(value * 4) / 4 : value;
+      }
       $(name).value = project[name];
       if (name === 'bars') {
         for (const track of project.tracks) track.starts = track.starts.filter(bar => bar < project.bars);
@@ -1362,14 +1381,14 @@ function setup() {
     event.target.value = '';
     if (!file) return;
     const current = project;
-    if (file.size > 64 * 1024) throw new Error('Cette recette JSON dépasse 64 Kio.');
+    if (file.size > 64 * 1024) throw new Error('This JSON recipe exceeds 64 KiB.');
     let data;
     try { data = JSON.parse(await file.text()); }
-    catch { throw new Error('Ce fichier ne contient pas de JSON valide.'); }
+    catch { throw new Error('This file does not contain valid JSON.'); }
     const source = { kind: 'recipe', recipe: data };
-    status('Rendu de la recette…');
+    status('Rendering recipe…');
     await audio.buffer(source);
-    if (project !== current) return;
+    if (switching || project !== current || !$('library-dialog').open) return;
     addTrack(file.name.replace(/\.json$/i, ''), source);
     $('library-dialog').close();
   }));
@@ -1398,9 +1417,12 @@ function setup() {
       $(name + '-value').textContent = format(track[field]);
       if (field === 'offset') {
         refreshWaveforms(track.id);
-        updateTrackCurves(track);
+        timelineView.refresh(track);
         restart();
-      } else monitorTrack(track);
+      } else {
+        monitorTrack(track);
+        timelineView.refreshMix(track);
+      }
       changed(track.id + ':' + field);
     });
     $(name).addEventListener('change', () => { sliderGesture = null; });
@@ -1418,7 +1440,7 @@ function setup() {
     track.reverse = !track.reverse;
     $('reverse').setAttribute('aria-pressed', String(track.reverse));
     refreshWaveforms(track.id);
-    updateTrackCurves(track);
+    timelineView.refresh(track);
     restart();
     changed();
   });
@@ -1441,12 +1463,12 @@ function setup() {
   $('export').addEventListener('click', action(async () => {
     const button = $('export');
     button.disabled = true;
-    status('Export WAV en cours…');
+    status('Exporting WAV…');
     try {
       await renderRecipeEditor.settled();
       const snapshot = structuredClone(project);
       const active = snapshot.tracks.filter(track => !track.muted && track.starts.length);
-      if (!active.length) throw new Error('Place une boucle audible avant d’exporter.');
+      if (!active.length) throw new Error('Place an audible clip before exporting.');
       const mixBuffers = new Map(await Promise.all(active.map(async track => [track.id, await audio.buffer(track.source)])));
       const file = await audio.export(snapshot, mixBuffers);
       const url = URL.createObjectURL(file);
@@ -1455,27 +1477,15 @@ function setup() {
       link.download = snapshot.title.replace(/[/:\\]/g, '-').trim() + '.wav';
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 15000);
-      status('WAV stéréo exporté');
+      status('Stereo WAV exported');
     } finally {
       button.disabled = false;
     }
   }));
-  $('tracks').addEventListener('pointermove', readCurvePoint);
-  const hideReadout = () => { $('curve-readout').hidden = true; };
-  $('tracks').addEventListener('pointerleave', hideReadout);
-  $('tracks').addEventListener('pointerdown', hideReadout);
-  window.addEventListener('scroll', hideReadout, true);
-  $('timeline-zoom').onclick = () => {
-    fitArrangement = !fitArrangement;
-    scaleTimeline();
-    refreshWaveforms();
-    paintTime();
-  };
-  window.addEventListener('resize', () => {
-    scaleTimeline();
-    refreshWaveforms();
-    paintTime();
-  });
+  $('zoom-out').onclick = () => zoomTo(zoomFactor / 2);
+  $('zoom-in').onclick = () => zoomTo(zoomFactor * 2);
+  $('zoom-fit').onclick = () => zoomTo(1);
+  window.addEventListener('resize', resizeTimeline);
   window.addEventListener('beforeunload', event => {
     if (dirty || saveTask || renderRecipeEditor.unsaved()) event.preventDefault();
   });
@@ -1483,9 +1493,13 @@ function setup() {
 
 action(async () => {
   library = await api('bootstrap');
-  const requested = new URLSearchParams(location.search).get('projet');
+  const query = new URLSearchParams(location.search);
+  const requested = query.get('project') ?? query.get('projet');
   const id = library.projects.find(project => project.id === requested)?.id ?? library.projects[0]?.id;
   const data = id ? await api('projects/' + id) : await api('projects', demo());
   setup();
   activate(data);
+  navigation = createModeSwitch($('mode-nav'));
+  $('open-live').onclick = action(enterLive);
+  if (requested === project.id && ['live', 'scenes'].includes(query.get('mode'))) await enterLive();
 })();

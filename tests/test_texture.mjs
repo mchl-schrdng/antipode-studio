@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {freezeSeed} from './web/grains.js';
-import {resonatorPitches} from './web/audio.js';
+import {freezeSeed} from '../web/grains.js';
+import {resonatorPitches} from '../web/audio.js';
 
 globalThis.sampleRate = 48000;
 globalThis.AudioWorkletProcessor = class { port = {}; };
 const processors = {};
 globalThis.registerProcessor = (name, processor) => { processors[name] = processor; };
-await import('./web/texture.js');
+await import('../web/texture.js');
 
 function render(seconds, source, controls, seed) {
   const hold = new processors['antipode-hold']({outputChannelCount: [2]});

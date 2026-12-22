@@ -1,0 +1,133 @@
+<button id="skip" class="skip">Skip to channels</button>
+<div class="desk">
+  <header>
+    <slot name="navigation"></slot>
+    <div class="song"><h1 id="song-title"></h1></div>
+    <div class="modes" role="group" aria-label="Performance mode">
+      <button id="live" title="Play the full arrangement">Song</button>
+      <button id="scenes-mode" title="Play looped sections">Scenes</button>
+    </div>
+    <div class="monitor">
+      <div class="output" title="Mix output before monitor volume" aria-hidden="true"><i></i></div>
+      <button id="listen" aria-label="Mute monitors" title="Mute monitors while recording continues" data-icon="sound"></button>
+      <input type="range" min="0" max="100" value="72" id="monitor" aria-label="Monitor volume">
+    </div>
+    <slot></slot>
+    <button id="plan" class="box" title="Set up Launch Control XL 3" aria-label="Set up Launch Control XL 3"><i data-icon="hardware"></i><span>Launch Control XL 3</span></button>
+    <button id="help" class="tool" aria-label="Help and shortcuts" title="Help and shortcuts" data-icon="help"></button>
+  </header>
+
+  <div class="display">
+    <div class="now">
+      <svg id="motif" viewBox="0 0 74 74" aria-hidden="true"></svg>
+      <div><div class="supertitle" id="scene-index">Scene 01</div><h2 id="current">Orbits</h2></div>
+      <div id="queue" hidden aria-hidden="true"><i data-icon="next"></i><div><b id="next-scene"></b><span id="countdown"></span></div></div>
+    </div>
+    <div class="transport">
+      <button id="play" aria-label="Start playback" title="Play · Space" data-icon="play"></button>
+      <div class="readout">
+        <div class="numbers"><span id="time">001.1</span><span id="tempo">143.86 BPM</span></div>
+        <div id="steps" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div class="touch" aria-live="off">
+      <div class="supertitle" id="target"></div>
+      <div class="amount"><span id="parameter"></span><strong id="value"></strong></div>
+    </div>
+  </div>
+  <main id="console" tabindex="-1">
+    <div class="bank" id="bank">
+      <div class="rail strip">
+        <div class="head"><button id="reduce" title="Show or hide knobs" aria-label="Knobs" aria-pressed="true" data-icon="knobs"></button></div>
+        <div class="dials"><div>Filter</div><div>Space</div><div>Macro</div><div></div></div>
+        <div class="gain"><span>Volume</span><small>dB</small></div>
+        <div>Mute</div>
+      </div>
+    </div>
+  </main>
+
+  <div class="pads" aria-label="Scenes and transport" role="group">
+    <div class="left-label">Scenes</div>
+    <div id="scenes"></div>
+    <div id="actions">
+      <button id="transport" class="pad"><i data-icon="play"></i><span>Play</span></button>
+      <button id="record" class="pad" title="Start recording · Shift + R"><i data-icon="record"></i><span>Record</span></button>
+      <button id="panic" class="pad" title="Silence all audio · Shift + Esc"><i data-icon="panic"></i><span>Silence</span></button>
+    </div>
+  </div>
+  <footer>
+    <div class="statusline"><i id="led"></i><span id="status" role="status">Ready</span><span id="take-time" hidden></span></div>
+    <div class="options">
+      <label id="quantize" title="Switch scenes at the next grid boundary">
+        <i data-icon="timing"></i><select id="grid" aria-label="Scene quantization">
+          <option value="1">1 bar</option><option value="2">2 bars</option>
+          <option value="4">4 bars</option><option value="8">8 bars</option>
+        </select>
+      </label>
+      <button id="reset" title="Restore initial settings"><i data-icon="reset"></i><span>Reset</span></button>
+      <button id="takes" disabled title="Listen to and download takes"><i data-icon="wave"></i><span>Takes</span> <b id="take-count">0</b></button>
+    </div>
+    <div class="device" id="device">Keyboard and mouse</div>
+  </footer>
+</div>
+
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="dialog-top"><h2 id="guide-title">Playing live</h2><button class="close" aria-label="Close" data-icon="close"></button></div>
+  <div class="guide-content">
+    <p id="instructions">Start with <b>Orbits</b>. Turn up Stretch on channel 3, then switch to <b>Fusion</b>. Listen to channel 6 before triggering <b>Impact</b>.</p>
+    <p>Select a scene and press Play. During playback, press a queued scene again to cancel it, or select another to replace it. The transition locks just before the downbeat. You can adjust levels, effects and mutes throughout.</p>
+    <dl>
+      <dt>Drag ↑ ↓</dt><dd>Turn a knob or move a fader. Hold Shift for fine adjustments. Double-click to restore its initial value.</dd>
+      <dt>1 to 8</dt><dd>Mute or unmute a channel.</dd>
+      <dt>O F D T R</dt><dd id="scene-help">Orbits, Fusion, Impact, Trance, Dissolution.</dd>
+      <dt>Space</dt><dd>Play or stop. When a button has focus, Space activates it.</dd>
+      <dt>Shift + R</dt><dd>Record the stereo mix for up to 30 minutes, or 6 minutes without local storage. Finish the take before closing this tab.</dd>
+      <dt>Shift + Esc</dt><dd>Silence all audio and effect tails. Press Rearm to enable playback again.</dd>
+    </dl>
+    <p class="note">The button to the left of the track names hides the knobs to make the faders larger. Live settings stay separate from the arrangement. Click Studio to stop playback and release the MIDI port.</p>
+  </div>
+</dialog>
+<dialog id="mapping" aria-labelledby="mapping-title">
+  <div class="dialog-top">
+    <i data-icon="hardware"></i><h2 id="mapping-title">Launch Control XL 3</h2>
+    <span id="link-state">Disconnected</span>
+    <button class="close" aria-label="Close" data-icon="close"></button>
+  </div>
+  <div class="guide-content">
+    <p id="connection" role="status">Connect the controller via USB and use the Mode button to select custom mode 16.</p>
+    <div class="ports">
+      <select id="port" aria-label="MIDI input" hidden></select>
+      <button class="box primary" id="connect" hidden>Connect</button>
+      <button id="scan" class="box primary">Scan this Mac</button>
+      <button id="scan-web" class="box" hidden>Web MIDI</button>
+      <button id="test" class="box" hidden>Silent test</button>
+      <button class="box" id="disconnect" hidden>Disconnect</button>
+      <label id="button-mode" hidden>Buttons <select id="buttons"><option value="press">Momentary</option><option value="toggle">Toggle</option></select></label>
+    </div>
+    <div class="map-title">
+      <h3>Controls</h3>
+      <span id="map-check" role="status"></span>
+    </div>
+    <div id="layout" role="group" aria-label="Controller map. Use the arrow keys to explore the controls."></div>
+    <div class="map-readout">
+      <span id="command"></span><span id="report"></span>
+    </div>
+    <details id="assignment"><summary>Channels and effects</summary><div id="routing"></div></details>
+    <p class="note" id="map-note"></p>
+  </div>
+</dialog>
+<dialog id="groups" aria-labelledby="groups-title">
+  <div class="dialog-top"><h2 id="groups-title">Performance plan</h2><button class="close" aria-label="Close" data-icon="close"></button></div>
+  <div class="guide-content" id="group-editor"></div>
+</dialog>
+<dialog id="channel" aria-labelledby="channel-title">
+  <div class="dialog-top"><h2 id="channel-title"></h2><button class="close" aria-label="Close" data-icon="close"></button></div>
+  <div id="details" class="guide-content"></div>
+</dialog>
+<dialog id="library" aria-labelledby="takes-title">
+  <div class="dialog-top"><h2 id="takes-title">Takes</h2><button class="close" aria-label="Close" data-icon="close"></button></div>
+  <div class="guide-content">
+    <p class="note">Monitor volume does not affect the recorded stereo mix. Download your WAVs to keep a copy outside the browser.</p>
+    <div id="recordings"></div>
+  </div>
+</dialog>
