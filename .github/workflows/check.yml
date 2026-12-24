@@ -2,31 +2,66 @@ name: Check
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  web:
+    name: Studio and Live / Node.js 24
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Check JavaScript syntax
+        run: |
+          for file in web/*.js web/live/*.js web/live/*.mjs; do
+            node --check "$file"
+          done
+      - run: node --test tests/test_*.mjs
+
+  server:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.11'
+          - os: ubuntu-latest
+            python: '3.12'
+          - os: macos-latest
+            python: '3.12'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: '3.12'
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-      - name: Install audio engine and streaming tools
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install streaming tools on Linux
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install streaming tools on macOS
+        if: runner.os == 'macOS'
+        run: command -v ffprobe || brew install ffmpeg
+      - name: Verify the WiiM streaming tools
+        run: |
+          ffprobe -version
+          ffmpeg -hide_banner -encoders | grep -w libmp3lame
+      - name: Install Antipode Audio
+        run: |
           python -m pip install -r requirements.txt
           python -m pip check
       - run: python -m unittest discover -s tests -v
-      - run: node --test tests/test_*.mjs

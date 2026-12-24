@@ -10,7 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mchl-schrdng/antipode-studio/actions/workflows/check.yml"><img src="https://github.com/mchl-schrdng/antipode-studio/actions/workflows/check.yml/badge.svg?branch=main" alt="Studio tests on main"></a>
+  <a href="https://github.com/mchl-schrdng/antipode-studio/actions/workflows/check.yml"><img src="https://github.com/mchl-schrdng/antipode-studio/actions/workflows/check.yml/badge.svg?branch=main" alt="CI — Linux &amp; macOS"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-0f172a?style=flat-square" alt="Apache-2.0 License"></a>
+  <a href="docs/guide.md#launch-control-xl-3"><img src="https://img.shields.io/badge/MIDI-Launch%20Control%20XL%203-0f172a?style=flat-square" alt="MIDI — Launch Control XL 3"></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12-2563eb?style=flat-square" alt="Python 3.11 | 3.12"></a>
+  <a href="https://antipode.quest"><img src="https://img.shields.io/badge/listening%20room-antipode.quest-10b981?style=flat-square" alt="Listening Room"></a>
 </p>
 
 <p align="center">
@@ -87,8 +91,8 @@ The [Python server](studio.py) serves the [Studio](web/app.js) and [Live](web/li
 node --test tests/test_*.mjs
 ```
 
-The tests use simulated MIDI input and a local WiiM receiver. See the [user guide](docs/guide.md) for recording limits, keyboard shortcuts and controller setup.
+The [check workflow](https://github.com/mchl-schrdng/antipode-studio/actions/workflows/check.yml) tests the server on Linux with Python 3.11 and 3.12 and on macOS with Python 3.12. A separate Node.js 24 job checks the browser code for Studio and Live. The tests use simulated MIDI input and a local WiiM receiver. See the [user guide](docs/guide.md) for recording limits, keyboard shortcuts and controller setup.
 
 ---
 
-[Antipode Audio](https://github.com/mchl-schrdng/antipode-audio) · [Listening room](https://antipode.quest) · [Artwork notices](web/assets/ANTIPODE-NOTICE.txt) · [Space Grotesk license](web/assets/SPACE-GROTESK-LICENSE.txt)
+[Antipode Audio](https://github.com/mchl-schrdng/antipode-audio) · [Listening room](https://antipode.quest) · [Apache-2.0](LICENSE) · [Notices](NOTICE) · [Space Grotesk license](web/assets/SPACE-GROTESK-LICENSE.txt)
