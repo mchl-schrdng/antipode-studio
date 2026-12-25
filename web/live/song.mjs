@@ -1,11 +1,11 @@
 import {barSeconds} from '../audio.js';
-import {clamp, shortcut, songPads as pads} from './session.mjs';
-import {bankChannels, bindKnob, effects, loadSet, resetChannel, saveSet} from './set.mjs';
+import {clamp, knobRows as rows, shortcut, songPads as pads, validTrim} from './session.mjs';
+import {assignableEffects, bankChannels, bindKnob, effects, loadSet, resetChannel, saveSet} from './set.mjs';
 import {SongMixer} from './song-audio.mjs';
 import {createSongSurface} from './song-surface.mjs';
 import {editGroups} from './groups.mjs';
 
-export const rows = ['filter', 'space', 'gesture'];
+export {rows};
 const keys = ['PageUp', 'PageDown', 'g', 'f', 'b'];
 
 export function songShortcut(event) {
@@ -54,13 +54,16 @@ export class Console {
     const channel = this.visible[i];
     if (field === 'level') return channel && {channel, key:'level', label:'Volume', initial:80};
     const row = rows.indexOf(field);
-    const effect = this.focus ? effects[row*8+i] : effects.find(e => e.key === channel?.knobs[row]);
+    const effect = this.focus ? effects[row*8+i] : assignableEffects.find(e => e.key === channel?.knobs[row]);
     if (effect) return {channel:this.focus ? this.selected : channel, ...effect};
   }
-  describe(row,i) {
+  describe(row,i,focusButtons = false) {
     if (row === 5) return {name:i === 2 && this.groups ? 'Tracks' : pads[i], key:['←','→','Grp','Focus','Loop'][i]};
     const c = this.control(i,rows[row] ?? 'level');
-    return {name:c ? c.channel.name + ' · ' + (row === 4 ? 'Mute' : c.label) : 'Unused', key:''};
+    if (!c) return {name:'Unused',key:''};
+    const button = focusButtons ? 'Focus · 2× Mute' : 'Mute';
+    const name = c.channel.name + ' · ' + (row === 4 ? button : c.label);
+    return {name, key:'', effect:c.key};
   }
 }
 
@@ -127,6 +130,7 @@ export function createSong(root, project, buffers, audio, {action, rearm, show, 
       case 'scene': return pad(i);
       case 'groups': return organize();
       case 'select':
+        if (!channel) return;
         desk.focus = !desk.focus || desk.index !== i;
         desk.index = i;
         return rebuild(true);
@@ -154,10 +158,12 @@ export function createSong(root, project, buffers, audio, {action, rearm, show, 
         mixer.touch(channel);
         changed();
         return surface.sync();
-      case 'input': {
-        const control = desk.control(i,field);
+      case 'trim': case 'input': {
+        const trim = kind === 'trim';
+        if (trim && (!desk.focus || desk.index !== i || !validTrim(field,value))) return;
+        const control = trim ? {channel:desk.selected, key:field} : desk.control(i,field);
         if (!control) return;
-        if (!fromMidi) rearm(i,field);
+        if (!fromMidi && !trim) rearm(i,field);
         const {channel, key} = control;
         const previous = channel.params[key];
         channel.params[key] = value;
@@ -167,7 +173,9 @@ export function createSong(root, project, buffers, audio, {action, rearm, show, 
           show(error.message,6000);
           return;
         }
-        surface.input(i,field);
+        if (key === 'cloud' && value === 0) delete channel.params.cloudLegacy;
+        if (trim) surface.sync();
+        else surface.input(i,field);
         changed();
         break;
       }
@@ -191,7 +199,8 @@ export function createSong(root, project, buffers, audio, {action, rearm, show, 
         const c = desk.control(i,field);
         return c ? c.channel.params[c.key] : 0;
       },
-      describe:(row,i) => desk.describe(row,i),
+      focused:() => desk.focus,
+      describe:(row,i,focusButtons) => desk.describe(row,i,focusButtons),
       pickup:surface.pickup, navigation,
     },
     play(at) {

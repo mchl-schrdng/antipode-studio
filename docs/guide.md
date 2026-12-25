@@ -30,7 +30,7 @@ Click the waveform or overview to seek. With the timeline or a track name focuse
 
 ### WAV provenance
 
-Studio can read a local provenance record in `provenance/` under the projects folder. The filename is the SHA-256 digest of the UTF-8 relative WAV path followed by `.json`. The [provenance tests](../tests/test_sound_trace.py) show the version 1 format. Studio verifies the referenced files before showing their history. A matching recipe filename alone cannot establish provenance. VOID curves appear separately. Studio never infers an effect setting from the shape of the waveform.
+Studio can read a local provenance record in `provenance/` under the projects folder. The filename is the SHA-256 digest of the UTF-8 relative WAV path followed by `.json`. The [provenance tests](../tests/test_sound_trace.py) show the version 1 format. Studio verifies the referenced files before showing their history. A matching recipe filename alone cannot establish provenance. The **Source** label identifies automation saved alongside a WAV in a `.void-curves.json` file. Studio never infers an effect setting from the shape of the waveform.
 
 ## Create and shape sounds
 
@@ -61,6 +61,8 @@ Click **Live** at the top left. Studio saves the arrangement and opens **Song** 
 
 Click **Studio** to stop playback, finish the take, release the MIDI input and return to the arrangement. Your Live mix stays separate from the composition.
 
+Use **Camera preview** beside Help to check your framing in Song or Scenes. Allow camera access if prompted. Live prefers a connected Logitech StreamCam. The preview stays on your device, never opens the microphone and is excluded from takes. Click the camera again, switch modes or leave Live to turn it off.
+
 ### Song
 
 1. **Find a passage.** Click the waveform to seek to a beat. Set the loop length to 1, 2, 4, 8, 16 or 32 bars. **Loop** holds the section containing the playhead. The last section ends at the song boundary. **Release** lets playback continue. Seeking outside the loop also releases it.
@@ -77,11 +79,38 @@ Studio stores Song settings locally by project and track ID. Solos are temporary
 
 Stop playback to switch between **Song** and **Scenes**. Each mode has a separate mix. Switching releases the MIDI input and keeps the monitor level and takes available.
 
-A compatible prepared bank under `projects/live/<project-id>/` provides eight channels, five scenes and synchronized variations. Otherwise Live groups audible tracks and renders up to five short loops. Each **Bar** label identifies the starting bar. Click the top of a channel to see which tracks play in each scene.
+A compatible prepared bank under `projects/live/<project-id>/` provides eight channels, five scenes and synchronized variations. Otherwise Live groups audible tracks and renders up to five short loops. Each **Bar** label identifies the starting bar. Click the status below a waveform to see which tracks play in each scene.
+
+Use the circular arrow next to **Mute** to reset one channel’s Live effects. The channel returns to its original sound while its volume and mute stay in place. To restore the channel’s level and mute as well, click its status below the waveform and choose **Reset this channel**. **Reset all** restores all eight channels.
 
 Automatic loops carry the passage’s settings and automation. Delay and reverb start with empty buffers. A track outside the selected passages may be absent. Use **Song** to hear the entire arrangement.
 
-Choose a transition grid of 1, 2, 4 or 8 bars. Press a scene key twice to cancel a pending switch before the last 80 ms. Scene settings are tied to the project revision.
+Click a channel name or **Focus** to put all 24 knobs on one channel. Focus follows the same channel through scene changes, even when its clip changes or it falls silent.
+
+#### Keep a channel across scenes
+
+Click the **padlock** on any channel with a clip. The loop keeps playing across scene changes, with its level, mute and effects intact. You can still mix it. Unlocking leaves the clip in place until the next launch. Tap the current scene to bring back its own clip. Reopening Scenes restores the bank’s starting locks.
+
+On the [Launch Control XL 3](#launch-control-xl-3), use the button directly below the fader. Set **Under faders** to choose your gestures. Repeat the lock gesture to unlock.
+
+| Under faders | Focus | Mute or unmute | Lock with a momentary upper row | Lock with Toggle |
+| --- | --- | --- | --- | --- |
+| **Mute** | Click a channel name | Tap | Hold for 550 ms | Double-tap |
+| **Focus + Mute** | Tap | Double-tap | Hold for 550 ms | Triple-tap |
+
+Leave less than 300 ms between taps. Live waits 300 ms before switching Focus. In Toggle mode, it also waits before muting to allow another tap for Lock. Tap a focused channel again to return to the mix. For an immediate mute, click **Mute** or press **1–8**.
+
+For a hardware reset, set **Bottom button 7** to **Reset focused FX**. Focus the channel first, then press the seventh button on the bottom row. This assignment replaces the hardware Record button in Scenes only. Use **Record** on screen or **Shift + R** to record.
+
+#### Launch a scene
+
+Use buttons **1–5 on the bottom row**. During playback, each change lands on the next grid boundary (1, 2, 4 or 8 bars).
+
+- **Tap once** to keep your current levels, mutes and effects. When stopped, this selects a scene without starting playback.
+- **Double-tap the same button within 300 ms** for the **Original** mix. Unlocked channels return to their starting levels and effects with mutes cleared. Locked channels, monitor volume and Focus stay put. Match the new values to take over with the faders and knobs. When stopped, a double-tap starts playback.
+- To cancel, tap the queued button again after the double-tap window, or click the queued scene on screen. Select a different scene to replace it. Finish any changes, including channel locks, more than 80 ms before the downbeat.
+
+Scene settings are tied to the project revision.
 
 ### Shortcuts
 
@@ -107,27 +136,79 @@ Use **MIDI** in Studio to explore the 48 main controls, even in an empty project
 
 Connecting from Studio starts a silent check. Each distinct control on channel 16 lights up on the map. This leaves playback alone. Close the panel to release the port, then connect from **Live** to play.
 
-1. Connect the controller over USB and select [Custom Mode 16](https://userguides.novationmusic.com/hc/en-gb/articles/26260540230162-Launch-Control-XL-3-appendix).
-2. In **Live → Launch Control XL 3**, click **Scan this Mac**, select the main MIDI port and click **Connect**. Studio uses CoreMIDI locally. Compatible browsers also offer **Web MIDI**.
-3. Open **Silent test** to check channel, CC numbers and value ranges. If a button alternates between 127 and 0 on successive presses, choose **Toggle**. Otherwise use **Momentary**. End the test to play.
+### Focus effects in Song and Scenes
+
+Choose **Under faders → Focus + Mute**. Tap below a fader to focus that channel, or click its name on screen. Live waits 300 ms to distinguish a tap from a double-tap. The six coloured knobs just above the faders now follow that channel. For example, **Morph 03** shapes channel 3 using channel 8, while fader 2 still controls channel 2. Follow the arrow to match the saved value before the knob takes over.
+
+| Bottom row | Effect | Try this |
+| --- | --- | --- |
+| 1 · CC 29 | **Freeze** | Hold a fragment of the selected sound. |
+| 2 · Green · CC 30 | **Morph** | Borrow the tone of channel 8. Turn further to imprint its motion on the selected sound. |
+| 3 · Red · CC 31 | **Rift** | Fold the midrange into a growl with damped feedback. The low end stays on a separate path. |
+| 4 · Yellow · CC 32 | **Gong** | Turn short hits into a ringing stereo plate. Above 80%, close resonances sustain and beat against one another. |
+| 5 · Purple · CC 33 | **Cloud** | Scatter the sound, pulse in sixteenths around 35%, stretch it near 55% and reverse grains around 80%. |
+| 6 · Orange · CC 34 | **Spectre** | Turn up slowly to spread the harmonics into a wide metallic shimmer. Higher settings sustain the shifted bands after each attack. |
+| 7 · Blue · CC 35 | **Warp** | Rewind the previous sixteenth, accelerate through an eighth around 60%, then slow a whole beat to a near stop at full travel. Playback stays on the grid. |
+| 8 · CC 36 | **Resonator** | Ring at tuned pitches. Click the label to choose **Root** and **Chord**. |
+
+**Morph** reads the source before its Live effects, mute and fader. Lower fader 8 to hear the result on its own. In Scenes, lock channel 8 to keep the same reference across launches. In Song, track 8 stays the source on every track bank, including tracks 9–24. Groups use group 8 instead. The reference cannot morph into itself. If it is empty or falls silent, the target returns to its own sound.
+
+Click the **Cloud** label for **Size**, **Density** and **Spread**. At **91%** or higher, Cloud holds a recent fragment while playback continues underneath. If the track is silent, it waits for sound. Turn below **86%** to release. Older mixes marked **Classic** keep the original Cloud response until you return to zero or reset the effects.
+
+The six effects run in this order on the selected channel — **Cloud → Morph → Rift → Gong → Spectre → Warp**. Turn a knob fully left or double-click it to bypass that effect. Tap the channel again to leave Focus. Coloured dots mark active settings.
+
+In Scenes, locked tracks keep their sound. A different clip clears the previous source at the transition. In Song, changing a group's members clears the group's effect history. Song and Scenes save separate mixes.
+
+### Temporary DAW mode on Mac
+
+Choose **Scan this Mac** and select the **DAW Out** port. Its label ends in **Focus LEDs** in Song and **Hold to lock** in Scenes. The six LEDs light in Focus and switch off during the silent test or when you leave Focus. With the main MIDI port or Web MIDI, follow the colours on screen.
+
+Click **Connect**. Studio waits for the
+controller to confirm [DAW Mixer mode](https://userguides.novationmusic.com/hc/en-gb/articles/27840466544402-Launch-Control-XL-3-programmer-s-DAW-mode).
+Leave other DAW integrations disconnected while using this port. Both rows
+now report press and release. In Scenes, hold the button immediately under a fader for
+0.55 seconds to lock or unlock it. The screen shows a closed lock on held
+channels. A tap still controls Focus and two taps control Mute when
+**Under faders** is set to **Focus + Mute**.
+
+The DAW port is optional. Disconnect to return to standalone mode. Studio
+keeps the normal port’s button preference and leaves stored presets intact.
+
+### Main MIDI port
+
+1. Connect the controller over USB. Press **Mode**, select [Default Mode 16](https://userguides.novationmusic.com/hc/en-gb/articles/26260540230162-Launch-Control-XL-3-appendix) and press **Mode** again to exit the picker.
+2. Open **Live → Launch Control XL 3**. On macOS, click **Scan this Mac** for CoreMIDI. On Linux, use **Web MIDI** in a compatible browser. Select the main MIDI port and click **Connect**.
+3. Open **Silent test**. Press and release one button in each row twice. Watch the CC value and set **Buttons** to match both rows. The browser remembers this choice for Song and Scenes. End the test to play.
 4. Move each physical control to the value shown on screen. This pickup step prevents jumps after a mouse edit, a bank change or a reconnect.
+
+| What the buttons send | Choose |
+| --- | --- |
+| Both rows send 127 on press and 0 on release | **Momentary** |
+| Both rows alternate 127 and 0 on successive presses, with no release message | **Toggle** |
+| Upper row sends a release, lower row alternates on press | **Momentary top · Toggle bottom** |
+
+Choosing **Momentary** in Studio cannot make a Toggle button send a release. For [hold-to-lock](#keep-a-channel-across-scenes) on a Toggle setup, use [Novation Components](https://support.novationmusic.com/hc/en-gb/articles/27203903097362-Launch-Control-XL-3-Components-guide) to set up a spare custom slot (1–15) with CC 5–52 on channel 16 as mapped below. Set the upper row (CC 37–44) to Momentary. Mode 16 is read-only.
 
 | Control | CC | Action |
 | --- | --- | --- |
 | Faders | 5–12 | Channel volume |
-| Knobs, top to bottom | 13–20, 21–28, 29–36 | Three assignable rows in Song or 24 controls in Focus. In Scenes they control filter, space and the channel gesture. |
-| Upper buttons | 37–44 | Channel mutes |
-| Lower buttons | 45–52 | Previous, Next, Groups, Focus, Loop, Play, Record, Silence. In Scenes the first five buttons launch scenes. |
-| Page ↑/↓, Track ←/→, Solo/Arm | 106/107, 103/102, 65 | Change bank, select a channel and toggle Focus in Song |
+| Knobs, top to bottom | 13–20, 21–28, 29–36 | Three assignable rows in Song or filter, space and macro in Scenes. Focus gives one channel all 24 knobs in either mode. |
+| Upper buttons | 37–44 | Mute or Focus + Mute in both modes. In Scenes, also [lock a channel](#keep-a-channel-across-scenes). |
+| Lower buttons | 45–52 | Previous, Next, Groups, Focus, Loop, Play, Record, Silence. In Scenes, tap buttons 1–5 to keep the mix or double-tap to reset unlocked channels. Button 7 can reset the focused effects. |
+| Track ←/→ | 103/102 | Select the previous or next channel |
+| Page ↑/↓ | 106/107 | Previous or next bank in Song. Mix or Focus in Scenes. |
+| Solo/Arm | 65 | Toggle Focus in either mode |
 
-Studio only reads MIDI input. Unplugging the controller leaves playback and recording running. Reconnect manually. Studio sends no MIDI output or SysEx messages.
+Track, Page and Solo/Arm shortcuts require the controller to send those CCs. The silent test only shows CC 5–52. **Focus + Mute** lets you select a channel with the upper row alone in either mode.
+
+The main port and Web MIDI are read-only. Unplugging the controller leaves playback and recording running. Reconnect manually.
 
 ## WiiM
 
 1. Connect the Mac and WiiM to the same local network. Install FFmpeg with the `libmp3lame` encoder on the Mac.
 2. Open **WiiM** in Studio, Song or Scenes. Choose **Stream** next to the player. This replaces its current source at its existing volume. If discovery fails, enter the player’s local IPv4 address from WiiM Home.
 3. When the connection turns green, press **Play**. The player’s buffer adds a few seconds of delay, even when silencing the mix. Monitor on the Mac when timing matters.
-4. **WiiM → Switch to Mac** ends the stream. Pausing keeps the connection. Closing the tab or losing the network ends the session.
+4. **WiiM → Switch to local audio** ends the stream. Pausing keeps the connection. Closing the tab or losing the network ends the session.
 
 The output follows you between modes. The Live monitor level controls the stream. The DLNA stream uses stereo MP3 at 320 kbps and 48 kHz. Recorded takes and WAV exports keep their original quality. Only the selected player can access the temporary audio stream. The Studio interface and project files stay on the Mac.
 

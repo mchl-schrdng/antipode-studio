@@ -1,7 +1,7 @@
 import {effectDefault} from './audio.js';
 import {formatCurveValue, studioCurves, studioLabels, trackCurves} from './timeline-curves.js';
 
-export const origins = {printed: 'Baked in', recipe: 'Antipode', void: 'VOID', studio: 'Studio'};
+export const origins = {printed: 'Baked in', recipe: 'Antipode', void: 'Source', studio: 'Studio'};
 const formatted = (unit, value) => formatCurveValue({unit}, value);
 
 const seconds = value => formatted('s', value);

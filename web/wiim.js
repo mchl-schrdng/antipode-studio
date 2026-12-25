@@ -63,10 +63,10 @@ export function setupWiiM(audio) {
     button.setAttribute('aria-pressed', String(active));
     button.title = active ? 'Streaming to ' + route.name + ' · Manage output' : initialTitle;
     button.querySelector('span').textContent = state === 'pending' ? 'WiiM…' : 'WiiM';
-    el('current').textContent = route ? route.name : 'This Mac';
+    el('current').textContent = route ? route.name : 'This computer';
     el('picker').hidden = Boolean(route);
     el('stop').hidden = !route;
-    el('stop').textContent = active ? 'Switch to Mac' : 'Cancel';
+    el('stop').textContent = active ? 'Switch to local audio' : 'Cancel';
   }
   const release = session => post('stop', {session}).catch(() => {});
   function disconnect(error) {
@@ -78,7 +78,7 @@ export function setupWiiM(audio) {
     audio.detachWiiM();
     if (old.session) void release(old.session);
     display('local');
-    info(error ? error.message + ' Audio switched back to this Mac.' : 'Playing on this Mac.', !!error);
+    info(error ? error.message + ' Audio switched back to this computer.' : 'Playing on this computer.', !!error);
     if (error && !dialog.open) {
       lastError = true;
       button.title = el('info').textContent;

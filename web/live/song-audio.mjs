@@ -1,10 +1,11 @@
 import {
-  FADE, barSeconds, createFxChain, createMixOutput, makeTracks, prepareFx, releaseFx,
+  FADE, barSeconds, createMixOutput, makeTracks, releaseFx,
   schedulePlayback, seedFreeze,
 } from '../audio.js';
 import {TakeRecorder} from './take.js';
-import {audible, dspParams} from './set.mjs';
-import {clamp} from './session.mjs';
+import {stripEnabled} from './set.mjs';
+import {adjustStrip, createStrip, hold, ramp} from './strip.mjs';
+import {clamp, morphSourceIndex} from './session.mjs';
 
 const LOOKAHEAD = 2;
 const samples = new Float32Array(1024);
@@ -13,70 +14,6 @@ function meter(context) {
   const node = context.createAnalyser();
   node.fftSize = samples.length;
   return node;
-}
-
-function hold(param, at) {
-  if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(at);
-  else {
-    const current = param.value;
-    param.cancelScheduledValues(at);
-    param.setValueAtTime(current, at);
-  }
-}
-
-function ramp(param, value, at, duration = .012, from = param.value) {
-  if (at === undefined) {
-    param.value = value;
-    return;
-  }
-  hold(param, at);
-  // Anchor the new ramp even when the previous change was many bars ago.
-  param.setValueAtTime(from, at);
-  param.linearRampToValueAtTime(value, at + duration);
-}
-
-// A second chain after the Studio volume lane preserves all authored automation.
-// Group channels use exactly the same controls as individual tracks.
-function strip(context) {
-  const nodes = createFxChain(context, 2, true);
-  const input = context.createBiquadFilter();
-  input.type = 'highpass';
-  input.Q.value = -3;
-  const output = meter(context);
-  const controls = {
-    highpass: input.frequency, filter: nodes.filter.frequency, q: nodes.filter.Q,
-    pan: nodes.pan.pan, level: nodes.gain.gain,
-  };
-  let tail = input;
-  for (const [key, type, hz] of [
-    ['eqLow', 'lowshelf', 110], ['eqMid', 'peaking', 1000], ['eqHigh', 'highshelf', 7000],
-  ]) {
-    const eq = context.createBiquadFilter();
-    eq.type = type;
-    eq.frequency.value = hz;
-    controls[key] = eq.gain;
-    tail = tail.connect(eq);
-  }
-  tail.connect(nodes.input);
-  nodes.volumeGain.connect(output);
-  return {input, output, controls, nodes};
-}
-
-function adjust(strip, channel, beatSeconds, enabled, now) {
-  const {nodes, controls, previous} = strip;
-  const settings = dspParams(channel.params);
-  // A low-pass at Nyquist and a high-pass at zero give exact native bypass.
-  if (channel.params.filter === 100) settings.filter = nodes.filter.context.sampleRate / 2;
-  if (!channel.params.highpass) settings.highpass = 0;
-  settings.fx.volume = enabled ? 1 : 0;
-  if (nodes.fxKey !== JSON.stringify(settings.fx)) prepareFx(nodes, settings.fx, beatSeconds, now);
-  for (const [key, param] of Object.entries(controls)) {
-    if (previous?.[key] !== settings[key]) ramp(param, settings[key], now);
-  }
-  for (const [key, param] of Object.entries(nodes.fxParams)) {
-    if (previous?.fx[key] !== settings.fx[key]) ramp(param, settings.fx[key], now);
-  }
-  strip.previous = settings;
 }
 
 function route(strip, destination, now) {
@@ -151,11 +88,31 @@ export class SongMixer {
     const session = this.session;
     if (!session) return;
     const now = this.time;
+    const sources = session.mix.tracks;
+    const buses = new Set(), regrouped = new Set();
+    for (const track of this.set.tracks) {
+      if (!sources.has(track.id)) continue;
+      const previous = session.strips.get(track).group;
+      if (track.group !== null) buses.add(this.set.groups[track.group]);
+      if (previous === undefined || previous === track.group) continue;
+      if (previous !== null) regrouped.add(this.set.groups[previous]);
+      if (track.group !== null) regrouped.add(this.set.groups[track.group]);
+    }
     for (const [channel, strip] of session.strips) {
+      strip.history = sources.has(channel.id) || buses.has(channel);
       const group = this.set.groups[channel.group];
       const destination = group ? session.strips.get(group).input : session.level;
       route(strip, destination, now);
-      adjust(strip, channel, session.mix.beatSeconds, audible(this.set, channel), strip.previous ? now : undefined);
+      const hadTexture = !!strip.nodes.texture;
+      adjustStrip(strip, channel.params, session.mix.beatSeconds, stripEnabled(this.set, channel), strip.previous ? now : undefined);
+      if (!hadTexture && strip.nodes.warpOrigin && session.when !== undefined) {
+        strip.nodes.warpOrigin.value = session.when - session.offset;
+      }
+      // A held bus must release the old mix even when its last member leaves.
+      if (regrouped.has(channel)) {
+        const source = strip.nodes.texture?.parameters.get('cloudSource');
+        if (source) source.value = source.value >= source.maxValue ? 0 : source.value + 1;
+      }
       strip.group = channel.group;
       strip.solo = channel.solo;
       strip.mute = channel.mute;
@@ -166,7 +123,7 @@ export class SongMixer {
     const strip = this.session?.strips.get(channel);
     if (!strip) return;
     if (strip.group !== channel.group || strip.solo !== channel.solo || strip.mute !== channel.mute) this.sync();
-    else adjust(strip, channel, this.session.mix.beatSeconds, audible(this.set, channel), this.time);
+    else adjustStrip(strip, channel.params, this.session.mix.beatSeconds, stripEnabled(this.set, channel), this.time);
   }
 
   play(offset = 0, at = this.time + .075) {
@@ -183,10 +140,21 @@ export class SongMixer {
     const strips = new Map();
     const session = this.session = {mix, level, gate, strips};
     try {
-      for (const channel of [...this.set.groups, ...this.set.tracks]) {
-        const channelStrip = strip(context);
-        strips.set(channel, channelStrip);
-        mix.tracks.get(channel.id)?.volumeGain.connect(channelStrip.input);
+      // A bank change is purely visual. Keep tracks and groups on separate
+      // pre-EQ taps so a group can never feed back into its members.
+      for (const channels of [this.set.groups, this.set.tracks]) {
+        const source = channels[morphSourceIndex];
+        const reference = source && context.createGain();
+        for (const channel of channels) {
+          const strip = createStrip(context);
+          if (channel === source) {
+            reference.connect(strip.input);
+            strip.input = reference;
+          } else strip.nodes.morphSource = reference;
+          strip.output = strip.nodes.volumeGain.connect(meter(context));
+          strips.set(channel, strip);
+          mix.tracks.get(channel.id)?.volumeGain.connect(strip.input);
+        }
       }
       this.sync();
       seedFreeze(mix, offset, context.sampleRate);
@@ -220,6 +188,10 @@ export class SongMixer {
     if (loop && offset >= loop.end) offset = loop.start;
     const endWhen = loop ? Infinity : when + (this.duration - offset);
     Object.assign(session, {when, offset, loop, endWhen, through: offset, fxCycle: -1});
+    for (const {nodes} of session.strips.values()) {
+      nodes.warpOrigin?.cancelScheduledValues(when);
+      nodes.warpOrigin?.setValueAtTime(when - offset, when);
+    }
     gate.gain.cancelScheduledValues(when);
     gate.gain.setValueAtTime(1, when);
     if (!loop) {

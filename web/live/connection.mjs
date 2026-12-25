@@ -1,5 +1,6 @@
 import {LaunchControl, checkMapping} from './midi.mjs';
 import {songPads} from './session.mjs';
+import {colourMacro} from './macros.mjs';
 
 // Physical row order in preset 16. The UI only inspects the assignments.
 // Neither pointer nor keyboard interaction here can trigger a musical action.
@@ -8,23 +9,41 @@ const rows = [
   ['Volume', 5, 'faders'], ['Mute', 37, 'keys'], ['Pads', 45, 'keys'],
 ];
 const pad = n => String(n).padStart(2, '0');
+const buttonModeKey = 'antipode.live.button-mode';
+// Keep the original key so an existing Scenes setup also works in Song.
+const upperRowKey = 'antipode.live.scenes.upper-row';
+const padSevenKey = 'antipode.live.scenes.pad-seven';
+const doubleTapMs = 300;
+const holdMs = 550;
+
+function lockGesture(live) {
+  if (!live.toggleButtons) return 'Hold';
+  return live.focusButtons ? '3×' : '2×';
+}
 
 export function commandLayout(live) {
   return rows.map(([role, first, kind], row) => {
-    const label = (!live || live.describe) && kind === 'knobs' ? 'Row ' + (row+1) : role;
+    const label = first === 37 && live?.focusButtons ? 'Focus'
+      : (!live || live.describe) && kind === 'knobs' ? 'Row ' + (row+1) : role;
     const controls = Array.from({length:8}, (_, index) => {
       const cc = first + index;
+      if (cc === 51 && live?.resetPad) return {cc, name:'Reset effects on the focused channel', key:'Reset'};
       if (cc >= 50) {
         const name = ['Play / stop', 'Record', 'Silence'][cc - 50];
         return {cc, name, key: ['Play', 'Record', 'Silence'][cc - 50]};
       }
-      if (live?.describe) return {cc, ...live.describe(row,index)};
+      const description = live?.describe?.(row,index,live.focusButtons);
+      if (description) return {cc, ...description};
       const voice = live?.names[index];
       const lane = 'Channel ' + pad(index + 1) + (voice ? ' · ' + voice : '');
       if (cc >= 45) {
         const scene = 'Scene ' + pad(index + 1);
         const name = live ? scene + ' · ' + (live.scenes[index]?.name ?? 'Unused') : songPads[index] + ' / ' + scene;
         return {cc, name, key: pad(index + 1)};
+      }
+      if (first === 37 && live?.scenes) {
+        const tap = live.focusButtons ? 'Focus · 2× Mute' : 'Mute';
+        return {cc, name:lane + ' · ' + tap + ' · ' + lockGesture(live) + ' to lock or unlock', key:''};
       }
       const effect = first === 29 ? live?.gestures[index] : null;
       return {cc, name: lane + ' · ' + (effect ?? label), key: ''};
@@ -36,7 +55,7 @@ export function commandLayout(live) {
 function createLayout(root, live) {
   const $ = id => root.getElementById(id);
   const layout = $('layout'), summary = $('map-check');
-  const controls = new Map(), order = [];
+  const controls = new Map(), captions = new Map(), order = [];
   const checked = checkMapping();
   let selected, testing = false, received = 0;
   function showCount() {
@@ -64,23 +83,31 @@ function createLayout(root, live) {
   function caption(text, row = '') {
     const span = document.createElement('span');
     span.textContent = text;
-    if (row) span.setAttribute('data-row',row);
+    if (row) {
+      span.setAttribute('data-row',row);
+      captions.set(row,span);
+    }
     layout.append(span);
+  }
+  function labelControl(button, {cc, key, name, effect}) {
+    button.textContent = key;
+    button.title = name + ' · CC ' + cc;
+    button.setAttribute('aria-label', button.title);
+    colourMacro(button,effect);
   }
   caption('Channel');
   for (let lane = 1; lane <= 8; lane++) caption(pad(lane));
   for (const {label, kind, controls: row} of commandLayout(live)) {
     const rowId = String(row[0].cc);
     caption(label,rowId);
-    for (const {cc, name, key} of row) {
+    for (const control of row) {
+      const {cc, name} = control;
       const button = document.createElement('button');
       button.type = 'button';
       button.setAttribute('data-row', rowId);
       button.className = 'control ' + kind;
       button.tabIndex = -1;
-      button.textContent = key;
-      button.title = name + ' · CC ' + cc;
-      button.setAttribute('aria-label', button.title);
+      labelControl(button,control);
       button.setAttribute('aria-pressed', 'false');
       button.classList.toggle('failed', checked.failed.includes(cc));
       button.onclick = button.onfocus = () => select(cc);
@@ -99,15 +126,14 @@ function createLayout(root, live) {
   showCount();
   return {
     refresh() {
-      if (!live?.describe) return;
+      if (!live) return;
       for (const row of commandLayout(live)) {
-        for (const {cc, name, key} of row.controls) {
-          const item = controls.get(cc);
-          item.name = name;
-          item.button.title = name + ' · CC ' + cc;
-          item.button.setAttribute('aria-label',item.button.title);
-          item.button.textContent = key;
-          if (selected === item) $('command').textContent = name;
+        captions.get(String(row.controls[0].cc)).textContent = row.label;
+        for (const control of row.controls) {
+          const item = controls.get(control.cc);
+          item.name = control.name;
+          labelControl(item.button,control);
+          if (selected === item) $('command').textContent = control.name;
         }
       }
     },
@@ -135,39 +161,139 @@ function createLayout(root, live) {
 // callback and no path out of monitor mode while the input is open.
 export function setupConnection(root, live = null) {
   const $ = id => root.getElementById(id);
+  // Scene pads queue immediately. A second press upgrades the same launch.
+  let sceneTap;
+  function clearSceneTap() { sceneTap = undefined; }
+  function tapScene(index) {
+    const now = performance.now();
+    const twice = sceneTap?.index === index && now < sceneTap.until;
+    sceneTap = twice ? undefined : {index, until:now + doubleTapMs};
+    live.action(twice ? 'sceneOriginal' : 'scene',index);
+  }
+
+  // Resolve gestures independently per strip. Never focus or mute provisionally.
+  const taps = new Map();
+  function cancelTaps() {
+    clearSceneTap();
+    for (const {timer} of taps.values()) clearTimeout(timer);
+    taps.clear();
+  }
+  function channelButton(index, pressed, toggle) {
+    // Song has no locks. Its default mute still responds on the first press.
+    if (!live.scenes && !live.focusButtons) {
+      if (toggle || pressed) live.action('mute',index);
+      return;
+    }
+    const previous = taps.get(index);
+    // Ignore a release after a hold fired, a cancelled gesture or a reconnect.
+    if (!toggle && !pressed && !previous?.down) return;
+    if (previous) clearTimeout(previous.timer);
+    function finish(kind) {
+      taps.delete(index);
+      live.action(kind,index);
+    }
+    const count = previous?.count ?? 0;
+    if (!toggle && pressed) {
+      const timer = live.scenes ? setTimeout(() => finish('lock'),holdMs) : undefined;
+      taps.set(index,{count, down:true, timer});
+      return;
+    }
+    // Toggle buttons send only presses, alternating 127 and 0. A further
+    // tap replaces the hold, so the preceding mute must wait for it.
+    const muteAt = live.focusButtons ? 2 : 1;
+    const next = count + 1;
+    if (next > muteAt) return finish('lock');
+    if (next === muteAt && (!toggle || !live.scenes)) return finish('mute');
+    const kind = next === muteAt ? 'mute' : 'select';
+    taps.set(index,{count:next, timer:setTimeout(() => finish(kind),doubleTapMs)});
+  }
+
+  function bindChoice(id,key,values,apply) {
+    const select = $(id);
+    select.value = values[0];
+    try {
+      const saved = localStorage.getItem(key);
+      if (values.includes(saved)) select.value = saved;
+    }
+    catch { /* Keep the default on a shared or private browser. */ }
+    apply(select.value);
+    select.onchange = () => {
+      cancelTaps();
+      apply(select.value);
+      try { localStorage.setItem(key,select.value); }
+      catch { /* The assignment still applies until the next session. */ }
+      layout.refresh();
+      deviceLabel();
+      updateNote();
+    };
+  }
+  if (live) {
+    live = {...live};
+    $('upper-row').hidden = false;
+    bindChoice('upper-action',upperRowKey,['mute','focus'],value => live.focusButtons = value === 'focus');
+  }
+  if (live?.scenes) {
+    $('lower-row').hidden = false;
+    bindChoice('pad-seven',padSevenKey,['record','reset'],value => live.resetPad = value === 'reset');
+  }
   const layout = createLayout(root, live);
   const mac = $('scan'), web = $('scan-web'), port = $('port');
   const message = $('connection'), connect = $('connect'), disconnect = $('disconnect');
   const test = $('test'), stateLabel = $('link-state'), note = $('map-note');
   const dialog = $('mapping');
+  if (live) message.textContent = 'Connect via USB. On Mac, choose DAW Out for the six Focus LEDs. For the main MIDI port, select Mode 16 on the controller.';
   const instructions = message.textContent;
   const buttons = [mac, web, port, connect, disconnect];
   let closed = false, linked = false, pending = null;
+  const portName = ({name,daw}) => daw && !live?.scenes ? name.replace(/ · Hold to lock$/, ' · Focus LEDs') : name;
   const midi = new LaunchControl({
     read: live?.read ?? (() => 0),
-    action: live?.action ?? (() => {}),
+    beforeInput: live?.beforeInput,
+    channelButton: live ? channelButton : undefined,
+    cloudFocus: () => !midi.monitor && !!live?.focused?.(),
+    action(kind,...args) {
+      if (kind === 'scene' && live?.scenes) return tapScene(args[0]);
+      if (kind === 'scene' && args[0] < 4) cancelTaps();
+      if (kind === 'take' && live?.resetPad) {
+        if (taps.size) return live.show('Finish the channel gesture before resetting effects');
+        return live.action('resetEffects');
+      }
+      live?.action(kind,...args);
+    },
     report: layout.report,
-    navigation: live?.navigation,
+    navigation: live?.navigation && ((...args) => {
+      cancelTaps();
+      live.navigation(...args);
+    }),
     status(state) {
       if (closed) return;
       live?.pickup(state.pickup);
       if (linked === state.connected && !state.message) return;
       linked = state.connected;
+      if (live?.scenes && live.toggleButtons !== midi.toggle) {
+        live.toggleButtons = midi.toggle;
+        layout.refresh();
+      }
       if (live) {
         $('plan').classList.toggle('connected', linked);
         $('device').classList.toggle('connected', linked);
-        $('device').textContent = linked ? 'MIDI · Channel 16' : 'Keyboard and mouse';
+        deviceLabel();
         if (state.message) live.show(state.message, 6000);
       }
       resetSearch();
       disconnect.hidden = !linked;
-      test.hidden = $('button-mode').hidden = !linked || !live;
-      message.textContent = state.message || (linked
-        ? state.name + ' · ' + (state.source === 'mac' ? 'CoreMIDI' : 'Web MIDI') + ' · Channel 16'
-        : instructions);
+      test.hidden = !linked || !live;
+      $('button-mode').hidden = test.hidden || state.daw;
+      const mode = state.daw ? 'Temporary DAW mode' : (state.source === 'mac' ? 'CoreMIDI' : 'Web MIDI') + ' · Channel 16';
+      message.textContent = state.message || (linked ? portName(state) + ' · ' + mode : instructions);
       monitor(linked && !live);
     },
   });
+  function deviceLabel() {
+    const taps = live?.focusButtons ? '1× Focus · 2× Mute' : '1× Mute';
+    $('device').textContent = !linked ? 'Keyboard and mouse'
+      : live?.scenes ? taps + ' · ' + lockGesture(live) + ' Lock' : taps + ' · Pad 4 Focus';
+  }
   function resetSearch() {
     port.hidden = connect.hidden = true;
     mac.hidden = linked;
@@ -176,19 +302,26 @@ export function setupConnection(root, live = null) {
     web.hidden = linked || !midi.webAvailable;
   }
   function monitor(enabled) {
+    cancelTaps();
     midi.monitor = enabled;
     layout.monitor(enabled);
     stateLabel.textContent = !linked ? 'Disconnected' : enabled ? 'Silent test' : 'Connected';
     stateLabel.classList.toggle('connected', linked);
     test.setAttribute('aria-pressed', String(enabled));
     test.textContent = enabled ? 'End test' : 'Silent test';
-    if (enabled) {
+    updateNote();
+  }
+  function updateNote() {
+    if (midi.monitor) {
       note.textContent = 'Move a control to highlight it on the map. The test leaves the mix unchanged.'
         + (live ? '' : ' Closing this panel releases the MIDI port.');
+    } else if (!live) {
+      note.textContent = 'The first five pads show their Song and Scenes functions in that order. In Live, the map follows your assignments.';
     } else {
-      note.textContent = live
-        ? 'Select a control to see its assignment. Match the displayed value to take control without a jump.'
-        : 'The first five pads show their Song and Scenes functions in that order. In Live, the map follows your assignments.';
+      const gesture = live.toggleButtons ? (live.focusButtons ? 'Triple-tap' : 'Double-tap') : 'Hold for 0.55 s';
+      const pads = live.scenes ? 'Bottom 1–5 · Tap to keep the mix. Double-tap to reset unlocked channels. '
+        + 'Under a fader · ' + gesture + ' to lock or unlock. ' : 'Bottom 4 · Toggle Focus on the selected channel. ';
+      note.textContent = pads + 'In Focus, the six coloured knobs above faders 2–7 follow the selected channel. Match the displayed value to take control without a jump.';
     }
   }
   // The dialog may close during a permission prompt or a port.open().
@@ -211,17 +344,30 @@ export function setupConnection(root, live = null) {
   async function scan(source, current) {
     resetSearch();
     message.textContent = 'Scanning for MIDI inputs…';
-    const devices = await midi.scan(source);
+    const devices = await midi.scan(source,{daw:source === 'mac' && !!live});
     if (!current()) return;
-    port.replaceChildren(...devices.map(d => new Option(d.name, d.id)));
-    connect.hidden = port.hidden = !devices.length;
+    const options = devices.map(d => new Option(portName(d), d.id));
+    // A DAW connection must be chosen explicitly, even without a main port.
+    if (devices[0]?.daw) options.unshift(new Option('Select a MIDI input', ''));
+    port.replaceChildren(...options);
+    port.hidden = !devices.length;
+    port.onchange = () => { connect.hidden = !port.value; };
+    port.onchange();
     mac.classList.toggle('primary', !devices.length);
     if (devices.length) mac.textContent = 'Refresh';
-    message.textContent = devices.length ? 'Select the main MIDI port, then click Connect.'
+    message.textContent = devices.some(d => d.daw)
+      ? 'Choose DAW Out for temporary DAW mode and the six Focus LEDs. Your preset stays unchanged.'
+      : devices.length ? 'Select the main MIDI port, then click Connect.'
       : 'No Launch Control XL 3 found. Check the USB cable and scan again.';
   }
   $('assignment').hidden = !live;
   if (live) {
+    bindChoice('buttons',buttonModeKey,['press','toggle','mixed'],value => {
+      midi.buttonMode = value;
+      if (live.scenes) live.toggleButtons = midi.toggle;
+    });
+    layout.refresh();
+    test.onclick = () => monitor(!midi.monitor);
     $('plan').onclick = () => {
       layout.refresh();
       dialog.showModal();
@@ -244,16 +390,18 @@ export function setupConnection(root, live = null) {
     if (current()) await midi.connect(port.value);
   });
   disconnect.onclick = run(() => midi.disconnect());
-  test.onclick = () => monitor(!midi.monitor);
-  $('buttons').onchange = e => { midi.toggle = e.target.value === 'toggle'; };
   monitor(false);
   return {
+    clearSceneTap, cancelTaps,
     rearm(...args) {
+      // A pending tap belongs to the old Song bank, never its replacement.
+      if (!live?.scenes && !args.length) cancelTaps();
       midi.rearm(...args);
       if (args[0] === undefined && dialog.open) layout.refresh();
     },
     close() {
       closed = true;
+      cancelTaps();
       cancelRequest();
       return midi.disconnect();
     },

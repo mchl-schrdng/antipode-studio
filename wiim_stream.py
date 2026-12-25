@@ -207,3 +207,9 @@ class WiiMOutput:
         if station and station.token == token:
             station.finish()
         return {"stopped": True}
+
+    def close(self):
+        with self.lock:
+            station, self.current = self.current, None
+        if station:
+            station.finish()

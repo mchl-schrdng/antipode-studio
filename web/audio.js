@@ -44,6 +44,10 @@ const workletModules = new WeakMap();
 const workletsReady = new WeakSet();
 const roomBuffers = new WeakMap();
 
+export function hasWorklets(context) {
+  return workletsReady.has(context);
+}
+
 function loadWorklets(context) {
   if (!context.audioWorklet) return;
   if (!workletModules.has(context)) {
@@ -161,26 +165,45 @@ function connectDub(nodes, beatSeconds) {
   nodes.fxParams.dub = send.gain;
 }
 
+const textureEffects = ['phaser', 'filter', 'flanger', 'cloud'];
+const performanceEffects = ['morph', 'rift', 'gong', 'spectre', 'warp'];
+
 export function prepareFx(nodes, fx, beatSeconds, now) {
   const {context} = nodes.filter;
   if (nodes.resonator || hasEffect(fx, 'resonator')) prepareResonator(nodes, fx, now);
   if (!nodes.dubFeedback && hasEffect(fx, 'dub')) connectDub(nodes, beatSeconds);
-  const shape = ['phaser', 'filter', 'flanger', 'cloud'].some(name => hasEffect(fx, name));
+  const live = fx?.cloudMacro !== undefined;
+  const shape = textureEffects.some(name => hasEffect(fx, name))
+    || (live && performanceEffects.some(name => hasEffect(fx, name)));
   if ((shape || hasEffect(fx, 'freeze')) && !workletsReady.has(context)) {
-    throw new Error('Phaser, Filter, Flanger, Cloud and Freeze require the Studio audio module. Reload the page to enable it.');
+    throw new Error('This effect requires the Studio audio module. Reload the page to enable it.');
   }
-  const newTexture = shape && !nodes.texture;
+  // Only occupied Live strips request history before the first Cloud gesture.
+  const history = fx?.cloudBeat !== undefined && hasWorklets(context);
+  const newTexture = (shape || history) && !nodes.texture;
   if (newTexture) {
     nodes.texture = new AudioWorkletNode(context, 'antipode-texture', {
+      numberOfInputs: nodes.morphSource ? 2 : 1,
       outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit',
+      processorOptions: {liveBeat: live ? beatSeconds : 0},
     });
     nodes.pan.disconnect(nodes.send);
     nodes.pan.connect(nodes.texture).connect(nodes.send);
-    for (const name of ['phaser', 'filter', 'flanger', 'cloud']) nodes.fxParams[name] = nodes.texture.parameters.get(name);
+    for (const name of textureEffects) nodes.fxParams[name] = nodes.texture.parameters.get(name);
     nodes.clockOffset = nodes.texture.parameters.get('clockOffset');
+    if (live) {
+      nodes.morphSource?.connect(nodes.texture, 0, 1);
+      for (const key of performanceEffects) nodes.fxParams[key] = nodes.texture.parameters.get(key);
+      nodes.warpOrigin = nodes.texture.parameters.get('warpOrigin');
+    }
   }
   if (nodes.texture) {
-    for (const [key, fallback] of [['cloudSize', .14], ['cloudDensity', 20], ['cloudSpray', .35], ['cloudJitter', 0]]) {
+    if (history && fx.cloudBeat !== nodes.fx?.cloudBeat) {
+      nodes.texture.parameters.get('cloudBeat').value = fx.cloudBeat;
+    }
+    for (const [key, fallback] of [
+      ['cloudSize', .14], ['cloudDensity', 20], ['cloudSpray', .35], ['cloudJitter', 0], ['cloudMacro', 0],
+    ]) {
       const param = nodes.texture.parameters.get(key);
       const value = fx?.[key] ?? fallback;
       if (newTexture || now === undefined) param.value = value;
@@ -445,6 +468,7 @@ export function releaseFx(nodes) {
   nodes.pitch?.port.postMessage('stop');
   nodes.hold?.port.postMessage('stop');
   nodes.texture?.port.postMessage('stop');
+  if (nodes.texture) nodes.morphSource?.disconnect(nodes.texture);
   nodes.texture?.disconnect();
   nodes.input.disconnect();
   nodes.pan.disconnect();

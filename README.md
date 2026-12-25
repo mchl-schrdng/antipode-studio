@@ -43,7 +43,7 @@ python3 -m venv .venv
 "./Launch Antipode Studio.command"
 ```
 
-Open [the local Studio](http://127.0.0.1:4318) if the browser stays closed. On a Mac with no saved projects, Studio creates **Low Tide**, a four-track demo. The screenshots show an eight-track variation of that demo.
+Open [the local Studio](http://127.0.0.1:4318) if the browser stays closed. On Linux, start the server directly with `.venv/bin/python -B studio.py --open` and use a browser with Web MIDI for controller support. When no projects are saved, Studio creates **Low Tide**, a four-track demo. The screenshots show an eight-track variation of that demo.
 
 ## First take
 
@@ -53,6 +53,10 @@ Open [the local Studio](http://127.0.0.1:4318) if the browser stays closed. On a
 4. Press **Record** to start a take. When you’re done, press **Finish**, stop playback and download the WAV from **Takes**. Return to **Studio** to pick up the arrangement where you left it.
 
 Live keeps its mix separate from the arrangement. Use **Organize** to route tracks to eight groups, or switch banks to reach individual tracks. For short passages with quantized transitions, stop playback and choose **Scenes**.
+
+Select a channel in **Focus** to play Cloud, Morph, Rift, Gong, Spectre and Warp in Song or Scenes. On the Launch Control XL 3, the six [colour-coded knobs](docs/guide.md#launch-control-xl-3) keep the same positions across both modes.
+
+Use **Camera preview** beside Help to check your framing. The camera stays off until you click it. Live records only the stereo mix.
 
 A keyboard and mouse are enough. The **Launch Control XL 3** is optional. For timing-sensitive playing, monitor locally. Streaming to a **WiiM** adds a few seconds of delay.
 
@@ -95,4 +99,4 @@ The [check workflow](https://github.com/mchl-schrdng/antipode-studio/actions/wor
 
 ---
 
-[Antipode Audio](https://github.com/mchl-schrdng/antipode-audio) · [Listening room](https://antipode.quest) · [Apache-2.0](LICENSE) · [Notices](NOTICE) · [Space Grotesk license](web/assets/SPACE-GROTESK-LICENSE.txt)
+[Antipode Audio](https://github.com/mchl-schrdng/antipode-audio) · [Listening room](https://antipode.quest) · [Security](SECURITY.md) · [Apache-2.0](LICENSE) · [Notices](NOTICE) · [Space Grotesk license](web/assets/SPACE-GROTESK-LICENSE.txt)

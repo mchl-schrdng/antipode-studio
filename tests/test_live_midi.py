@@ -9,7 +9,7 @@ import subprocess
 import sys
 from threading import Event
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import live_midi as midi
 
@@ -156,6 +156,113 @@ class DriverTest(unittest.TestCase):
             self.assertIsNotNone(worker.process.poll())
 
 
+class DawTest(unittest.TestCase):
+    def test_explicit_opt_in_and_no_output_payloads(self):
+        self.assertTrue(midi._valid({"action": "scan", "daw": True}))
+        command = {"action": "connect", "id": "123", "daw": True}
+        self.assertFalse(midi._valid(command))
+        command["navigation"] = True
+        self.assertTrue(midi._valid(command))
+        for extra in ({"destination": 4}, {"midi": [1, 2, 3]}, {"daw": 1}, {"navigation": False}):
+            self.assertFalse(midi._valid({**command, **extra}))
+
+    def test_daw_channels_require_mixer_ack_and_preserve_both_button_edges(self):
+        driver = FakeDriver()
+        driver.daw_ports = lambda: iter([("91", "LCXL3 DAW Out", 11, 12)])
+        driver.online = lambda src, uid: src == 11 and uid == "91"
+        driver.enter_daw = Mock()
+        driver.focus_leds = Mock()
+        driver.data = bytes((182, 30, 1, 176, 38, 127, 176, 38, 0,
+                             191, 6, 48, 191, 38, 127, 176, 6, 0, 176, 46, 127, 176, 46, 0))
+        scan = midi._serve(driver, iter(['{"action":"scan","daw":true}']))
+        self.assertTrue(next(scan)["devices"][1]["daw"])
+        driver.enter_daw.assert_not_called()
+        command = {"action":"connect", "id":"91", "navigation":True, "daw":True}
+        wrong_port = midi._serve(driver, iter([json.dumps({**command, "id":"-123"})]))
+        self.assertEqual(next(wrong_port)["code"], "lost")
+        driver.enter_daw.assert_not_called()
+        driver.focus_leds.assert_not_called()
+        worker = midi._serve(driver, iter([json.dumps(command), '{"action":"poll","cloudFocus":true}']))
+        self.assertTrue(next(worker)["ok"])
+        driver.focus_leds.assert_called_once_with(False)
+        self.assertEqual(driver.opened,11)
+        driver.enter_daw.assert_called_once_with(12)
+        self.assertEqual(next(worker)["events"], [[191,38,127], [191,38,0], [191,6,48], [191,46,127], [191,46,0]])
+        self.assertEqual(driver.focus_leds.call_args_list, [call(False), call(True)])
+
+    def test_focus_leds_are_fixed_deduplicated_and_cleared_on_close(self):
+        driver = object.__new__(midi._CoreMIDI)
+        driver.midi, driver.cf = Mock(), Mock()
+        driver.output, driver.destination, driver.port, driver.label = 8, 31, None, 120
+        driver.midi.MIDISend.return_value = 0
+        for focused in (False, False, True, True, False, True):
+            driver.focus_leds(focused)
+        driver.close()
+        sent = driver.midi.MIDIPacketListAdd.call_args_list
+        off = [(176, cc, 0) for cc in range(30, 36)]
+        on = [(176, 30, 21), (176, 31, 5), (176, 32, 13),
+              (176, 33, 49), (176, 34, 9), (176, 35, 41)]
+        self.assertEqual([tuple(c.args[-1]) for c in sent], off + on + off + on + off + [(159, 12, 0)])
+        self.assertTrue(all(c.args[1] == 31 for c in driver.midi.MIDISend.call_args_list))
+
+    def test_failed_led_does_not_flood_the_port_or_prevent_standalone(self):
+        driver = object.__new__(midi._CoreMIDI)
+        driver.midi, driver.cf = Mock(), Mock()
+        driver.output, driver.port, driver.label = 8, None, 120
+        driver._send_daw = Mock(side_effect=([OSError()] + [None] * 5) * 2 + [None])
+        driver.focus_leds(True)
+        driver.focus_leds(True)
+        driver.close()
+        self.assertEqual(driver._send_daw.call_args_list, [
+            call(bytes((176, 30, 21))), call(bytes((176, 31, 5))), call(bytes((176, 32, 13))),
+            call(bytes((176, 33, 49))), call(bytes((176, 34, 9))), call(bytes((176, 35, 41))),
+            *(call(bytes((176, cc, 0))) for cc in range(30, 36)),
+            call(bytes((159, 12, 0))),
+        ])
+
+    def test_mode_change_cannot_leave_latched_controls(self):
+        inbox = midi._Inbox(daw=True)
+        for mode in (1, 29):
+            packet = packet_list(bytes([182,30,mode,176,38,127]))
+            inbox.receive(C.addressof(packet),None,None)
+            if mode == 1:
+                self.assertTrue(inbox.mixer_ready())
+                self.assertEqual(inbox.poll()["events"],[[191,38,127]])
+            else:
+                self.assertEqual(inbox.poll()["code"], "lost")
+
+    def test_ports_are_paired_by_device_entity_and_handshake_is_fixed(self):
+        driver = object.__new__(midi._CoreMIDI)
+        driver.midi, driver.cf = Mock(), Mock()
+        driver.client, driver.port, driver.label = 23, C.c_uint32(7), 120
+        driver.midi.MIDIGetNumberOfDestinations.return_value = 3
+        driver.midi.MIDIGetNumberOfSources.return_value = 3
+        driver.midi.MIDIGetSource.side_effect = [10, 11, 12]
+        driver.midi.MIDIGetDestination.side_effect = [30, 31, 32]
+        driver._integer = lambda ref, key: False if key == "Offline" else ref
+        driver._string = lambda ref, key: {"Name":"DAW Out" if ref < 20 else "DAW In",
+                                           "DisplayName":"DAW", "Model":"Other" if ref == 12 else "LCXL3 1"}[key]
+
+        def entity(ref, pointer):
+            pointer._obj.value = {10:100, 11:101, 12:102, 30:102, 31:100, 32:333}[ref]
+            return 0
+
+        driver.midi.MIDIEndpointGetEntity.side_effect = entity
+        self.assertEqual(list(driver.daw_ports()), [("10","DAW",10,31)])
+
+        def open_output(_client, _name, pointer):
+            pointer._obj.value = 8
+            return 0
+
+        driver.midi.MIDIOutputPortCreate.side_effect = open_output
+        driver.midi.MIDISend.return_value = 0
+        driver.enter_daw(31)
+        driver.close()
+        sent = driver.midi.MIDIPacketListAdd.call_args_list
+        self.assertEqual([tuple(call.args[-1]) for call in sent],[(159,12,127),(182,30,1),(159,12,0)])
+        self.assertEqual([call.args[1] for call in driver.midi.MIDISend.call_args_list],[31,31,31])
+
+
 class FakeWorker:
     reply = {"events": [[191, 5, 31]]}
 
@@ -202,6 +309,30 @@ class BridgeTest(unittest.TestCase):
     def test_scan_releases_worker(self):
         self.assertEqual(self.bridge.handle({"action": "scan"}), {"devices": []})
         self.assertTrue(self.workers[0].closed.is_set())
+
+    def test_cloud_focus_requires_a_boolean_and_the_active_daw_lease(self):
+        connection = self.bridge.handle({**self.connect, "navigation": True, "daw": True})
+        self.assertIs(connection["cloudLed"], True)
+        worker = self.workers[0]
+        poll = {"action": "poll", "token": connection["token"]}
+        for value in (0, 1, None, "true", [176, 33, 49], {"cc": 33}):
+            self.assertEqual(self.bridge.handle({**poll, "cloudFocus": value})["code"], "invalid")
+        for extra in ({"action": "disconnect"}, {"midi": [176, 33, 49]}, {"destination": 4}):
+            self.assertEqual(self.bridge.handle({**poll, **extra, "cloudFocus": True})["code"], "invalid")
+        self.assertEqual(self.bridge.handle({**poll, "token": "wrong", "cloudFocus": True})["code"], "lost")
+        self.assertEqual(len(worker.requests), 1)
+        for extra in ({}, {"cloudFocus": True}, {"cloudFocus": False}):
+            self.assertEqual(self.bridge.handle({**poll, **extra}), worker.reply)
+            self.assertEqual(worker.requests[-1], {"action": "poll", **extra})
+        self.assertEqual(self.bridge.handle({**poll, "action": "disconnect"}), {"ok": True})
+
+        main = self.bridge.handle(self.connect)
+        self.assertNotIn("cloudLed", main)
+        poll = {"action": "poll", "token": main["token"]}
+        for focused in (True, False):
+            self.assertEqual(self.bridge.handle({**poll, "cloudFocus": focused})["code"], "invalid")
+        self.assertEqual(self.workers[-1].requests, [self.connect])
+        self.assertEqual(self.bridge.handle(poll), self.workers[-1].reply)
 
     def test_concurrent_claim_and_private_token(self):
         with ThreadPoolExecutor(4) as threads:

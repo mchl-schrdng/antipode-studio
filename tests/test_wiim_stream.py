@@ -79,6 +79,8 @@ class StreamTest(unittest.TestCase):
                     self.assertEqual(post("stop", json.dumps(data), **headers)[0], 400)
                     self.assertEqual(post("stop", json.dumps({"session": data["session"]}), **headers)[0], 200)
                     station.return_value.finish.assert_called_once_with()
+                    self.output.close()
+                    self.assertIsNone(self.output.current)
                     self.assertFalse(self.device.open.is_set())
                 finally:
                     server.shutdown()

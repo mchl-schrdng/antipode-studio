@@ -300,7 +300,7 @@ export function createTimeline({fetchTrace, openSource, edit, seek, resize, init
       const value = element('span', 'curve-value');
       action.dataset.focus = 'show:' + keyOf(line);
       action.setAttribute('aria-pressed', String(selection.visible(model, model).includes(line)));
-      action.append(element('span', '', (line.source === 'void' ? 'VOID · ' : '') + line.label), value);
+      action.append(element('span', '', (line.source === 'void' ? origins.void + ' · ' : '') + line.label), value);
       panelReadings.push({line, value});
       box.append(action, pinButton(model, line));
       (isMix ? mix : printed).append(box);

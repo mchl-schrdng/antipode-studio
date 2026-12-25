@@ -63,6 +63,111 @@ test('texture rack bypass is sample-exact on both channels', () => {
   }
 });
 
+test('Live Cloud sweeps the full dial at either trim limit and releases to exact dry audio', () => {
+  const source = (time, ch) => (Math.round(time * sampleRate) % 17 - 8) * (ch ? .01 : -.01);
+  for (const [size, density, spread] of [[.015, 2, 0], [.5, 48, 1]]) {
+    const out = render(2.4, source, t => ({
+      cloudMacro: [1], cloud: [t < 2 ? Math.min(1, t) : 0],
+      cloudSize: [size], cloudDensity: [density], cloudSpray: [spread],
+    }));
+    for (const [ch, channel] of out.entries()) {
+      assert.ok(channel.every(sample => Math.abs(sample) < 1));
+      assert.ok(rms(channel, 1.6, 2) > .005);
+      for (let i = Math.round(2.01 * sampleRate); i < channel.length; i++) {
+        assert.equal(channel[i], Math.fround(source(i / sampleRate, ch)));
+      }
+    }
+  }
+});
+
+test('Live Cloud chops sixteenths at the session tempo', () => {
+  for (const beat of [.4, .625]) {
+    const [out] = render(1.6, () => .1, () => ({
+      cloudMacro: [1], cloud: [.4], cloudBeat: [beat],
+    }));
+    const step = beat / 4;
+    for (let i = 4; i < 10; i++) {
+      const open = rms(out, (i + .1) * step, (i + .4) * step);
+      const gap = rms(out, (i + .7) * step, (i + .86) * step);
+      assert.ok(open > .04 && gap < open * .35);
+    }
+  }
+});
+
+test('Live Cloud holds a recent attack from bypass, ignores new input and releases below the latch', () => {
+  const controls = t => ({cloudMacro: [1], cloud: [t < .6 ? 0 : t < .9 ? 1 : t < 2.4 ? .88 : .84]});
+  const attack = t => t < .04 ? tone(330, t) : 0;
+  const [silence] = render(3, attack, controls);
+  const [signal] = render(3, t => t > 1 ? tone(610, t) : attack(t), controls);
+  assert.ok(rms(silence, 1, 2.4) > .005);
+  assert.deepEqual(silence.subarray(0, 2.4 * sampleRate), signal.subarray(0, 2.4 * sampleRate));
+  assert.ok(rms(signal, 2.6, 3) > .01);
+});
+
+test('Live Cloud waits for sound, forgets only the replaced source and captures again', () => {
+  const [out] = render(3.2, t => (t > .4 && t < .7) || (t > 2 && t < 2.3) ? tone(210, t) : 0,
+    t => ({cloudMacro: [1], cloud: [1], cloudSource: [t < 1.5 ? 7 : 9]}));
+  assert.equal(rms(out, 0, .39), 0);
+  assert.ok(rms(out, 1, 1.5) > .05);
+  assert.equal(rms(out, 1.55, 1.99), 0);
+  assert.ok(rms(out, 2.6, 3.2) > .05);
+});
+
+test('upper Live Cloud travel reads both ways at multiple speeds even when the input disconnects', () => {
+  const unit = new processors['antipode-texture']();
+  const block = new Float32Array(128).fill(.05);
+  const out = [new Float32Array(128), new Float32Array(128)];
+  const params = {clockOffset: [0], phaser: [0], filter: [0], flanger: [0], cloudMacro: [1], cloud: [1]};
+  const rates = new Set();
+  for (let tick = 0; tick < 800; tick++) {
+    globalThis.currentTime = tick * block.length / sampleRate;
+    unit.process([tick < 200 ? [block, block] : []], [out], params);
+    if (tick >= 400) {
+      for (const grain of unit.grains) if (grain.left) rates.add(Math.round(grain.rate));
+    }
+  }
+  assert.ok(Math.max(...rates) >= 2 && Math.min(...rates) <= -2);
+  assert.ok(rms(out[0]) > .01);
+});
+
+test('only Morph reads the second worklet input and never mixes it directly', () => {
+  const Texture = processors['antipode-texture'];
+  const processor = new Texture({processorOptions: {liveBeat: .5}});
+  const params = Object.fromEntries(Texture.parameterDescriptors.map(({name, defaultValue}) => [name, [defaultValue]]));
+  const out = [new Float32Array(128), new Float32Array(128)];
+  const probe = hz => Float32Array.from({length: 128}, (_, i) => tone(hz, i / sampleRate));
+  const dry = probe(375), reference = probe(1500);
+  for (let tick = 0; tick < 64; tick++) {
+    globalThis.currentTime = tick * 128 / sampleRate;
+    params.morph[0] = tick < 8 ? 0 : 1;
+    const target = tick < 16 ? [] : [dry, dry];
+    const source = tick < 40 ? [reference, reference] : [];
+    processor.process([target, source], [out], params);
+    if (tick < 16) assert.ok(out.every(channel => channel.every(x => x === 0)));
+    if (tick >= 24 && tick < 40) assert.notDeepEqual(out[0], dry);
+    if (tick >= 48) assert.deepEqual(out[0], dry);
+  }
+  assert.deepEqual(reference, probe(1500));
+});
+
+test('Live macros keep a locked source and shed all six histories on replacement', () => {
+  const Texture = processors['antipode-texture'];
+  const processor = new Texture({processorOptions:{liveBeat:.5}});
+  const params = Object.fromEntries(Texture.parameterDescriptors.map(({name,defaultValue}) => [name,[defaultValue]]));
+  for (const key of ['cloudMacro', 'cloud', 'morph', 'rift', 'gong', 'spectre', 'warp']) params[key][0] = 1;
+  const out = [new Float32Array(128), new Float32Array(128)];
+  const probe = Float32Array.from({length:128}, (_, i) => tone(375, i / sampleRate));
+  let energy = 0;
+  for (let tick = 0; tick < 1600; tick++) {
+    globalThis.currentTime = tick * 128 / sampleRate;
+    params.cloudSource[0] = tick < 1000 ? 8 : 9;
+    processor.process([tick < 300 ? [probe, probe] : [], [probe, probe]], [out], params);
+    if (tick >= 800 && tick < 1000) energy += rms(out[0]);
+    if (tick >= 1010) assert.ok(out.every(channel => channel.every(v => v === 0)));
+  }
+  assert.ok(energy > 1, 'held audio continues until the actual source changes');
+});
+
 test('stereo phaser separates a centred sound and the resonant filter sweeps down', () => {
   const [left, right] = render(1, t => tone(620, t), () => ({phaser: [1]}));
   assert.ok(rms(left.map((value, i) => value - right[i])) > .04);

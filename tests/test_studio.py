@@ -2,12 +2,14 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Thread
 import unittest
 from unittest.mock import patch
 
@@ -17,7 +19,7 @@ from mcp.client.stdio import StdioServerParameters
 from live_bank import fingerprint
 from studio import (
     MAX_BARS, MAX_RECIPE_BYTES, MAX_TRACKS, MAX_WAV_BYTES, STATIC, WEB,
-    ProjectConflict, _engine_capabilities, _validate_fx, _validate_project,
+    ProjectConflict, StudioHandler, _engine_capabilities, _validate_fx, _validate_project,
     analyze_source, create_project, list_projects, list_sounds, process_wav_preview, process_wav_save,
     read_project, read_sound_recipe, render_recipe_save, update_project,
 )
@@ -385,6 +387,134 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caps["maxTracks"], MAX_TRACKS)
             self.assertGreaterEqual(caps["maxTracks"], 24)
             self.assertTrue(caps["paulstretch"])
+
+    def test_read_project_rejects_symlinks_and_directories(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, ANTIPODE_STUDIO_PROJECTS=folder):
+            root = Path(folder)
+            (root / "folder.json").mkdir()
+            (root / "target.txt").write_text("{}", encoding="utf-8")
+            (root / "linked.json").symlink_to(root / "target.txt")
+            for name in ("folder", "linked", "missing"):
+                with self.subTest(name=name), self.assertRaises(FileNotFoundError):
+                    read_project(name)
+
+    def test_list_projects_ignores_unreadable_and_corrupt_entries(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"ANTIPODE_STUDIO_PROJECTS": folder}):
+            root = Path(folder)
+            saved = create_project({"title": "Clean", "bpm": 96, "bars": 8, "tracks": []})
+            (root / "corrupt.json").write_text("{not valid json", encoding="utf-8")
+            (root / "folder.json").mkdir()
+            (root / "denied.json").write_text("{}", encoding="utf-8")
+            original_read = read_project
+
+            def flaky_read(identifier):
+                if identifier == "denied":
+                    raise PermissionError("denied")
+                return original_read(identifier)
+
+            with patch("studio.read_project", side_effect=flaky_read):
+                projects = list_projects()
+            self.assertEqual([p["id"] for p in projects], [saved["id"]])
+
+    def test_http_api_and_security_headers(self):
+        with TemporaryDirectory() as folder:
+            projects = Path(folder) / "projects"
+            audio = Path(folder) / "audio"
+            projects.mkdir()
+            audio.mkdir()
+            env = {"ANTIPODE_STUDIO_PROJECTS": str(projects), "ANTIPODE_WORKSPACE": str(audio)}
+            with patch.dict(os.environ, env), patch.object(StudioHandler, "log_message"), \
+                    ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler) as server:
+                Thread(target=server.serve_forever, daemon=True).start()
+
+                def request(method, path, body=None, headers=None):
+                    client = HTTPConnection(*server.server_address, timeout=10)
+                    try:
+                        client.request(method, path, body, headers or {})
+                        response = client.getresponse()
+                        return response.status, dict(response.getheaders()), response.read()
+                    finally:
+                        client.close()
+
+                try:
+                    status, headers, body = request("GET", "/")
+                    self.assertEqual(status, 200)
+                    self.assertIn("text/html", headers["Content-Type"])
+                    self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+                    self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
+                    self.assertEqual(headers["Cache-Control"], "no-store")
+                    self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+                    self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+                    self.assertIn(b"Antipode Studio", body)
+
+                    status, _, body = request("GET", "/api/bootstrap")
+                    self.assertEqual(status, 200)
+                    bootstrap = json.loads(body)
+                    self.assertIn("presets", bootstrap)
+                    self.assertIn("capabilities", bootstrap)
+                    self.assertEqual(bootstrap["projects"], [])
+
+                    recipe = {"duration": 0.25, "seed": 5, "peak_db": -6,
+                              "layers": [{"preset": "tone", "note": "D3", "duration": 0.25}]}
+                    draft = {
+                        "title": "HTTP Smoke", "bpm": 120, "bars": 4,
+                        "tracks": [{
+                            "id": "lead", "name": "Lead", "source": {"kind": "recipe", "recipe": recipe},
+                            "loopBars": 1, "starts": [0, 2], "gainDb": -6, "pan": 0, "cutoff": 12000,
+                            "offset": 0, "reverse": False, "muted": False,
+                        }],
+                    }
+                    json_headers = {"Content-Type": "application/json"}
+                    status, _, body = request("POST", "/api/projects", json.dumps(draft), json_headers)
+                    self.assertEqual(status, 201)
+                    created = json.loads(body)
+                    self.assertEqual(created["revision"], 1)
+
+                    updated_payload = {
+                        **created,
+                        "tracks": [{
+                            **created["tracks"][0],
+                            "fx": {"volume": 0.85, "automation": {"volume": [{"beat": 0, "value": 0}, {"beat": 8, "value": 1}]}},
+                        }],
+                    }
+                    status, _, body = request("PUT", f"/api/projects/{created['id']}",
+                                              json.dumps(updated_payload), json_headers)
+                    self.assertEqual(status, 200)
+                    updated = json.loads(body)
+                    self.assertEqual(updated["revision"], 2)
+                    self.assertEqual(updated["tracks"][0]["fx"]["automation"]["volume"][1]["value"], 1)
+
+                    status, headers, wav = request("POST", "/api/render", json.dumps(recipe), json_headers)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Content-Type"], "audio/wav")
+                    self.assertTrue(wav.startswith(b"RIFF"))
+
+                    status, _, body = request("POST", "/api/render-save",
+                                              json.dumps({"recipe": recipe, "name": "smoke"}), json_headers)
+                    self.assertEqual(status, 201)
+                    saved_sound = json.loads(body)
+                    self.assertEqual(saved_sound["path"], "smoke.wav")
+
+                    preview_req = {
+                        "source": saved_sound["path"], "stretch": 2, "stretch_window": 0.15,
+                        "spectral_tilt_db": -3, "fade_in": 0.05, "fade_out": 0.05, "fade_curve": "exponential",
+                    }
+                    status, headers, preview = request("POST", "/api/process-preview",
+                                                       json.dumps(preview_req), json_headers)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Content-Type"], "audio/wav")
+                    self.assertTrue(preview.startswith(b"RIFF"))
+
+                    # Security boundaries: bad Host, cross-origin Origin, bad Content-Type, oversized payload
+                    self.assertEqual(request("GET", "/api/bootstrap", headers={"Host": "evil.example:4318"})[0], 403)
+                    self.assertEqual(request("POST", "/api/projects", json.dumps(draft),
+                                             {**json_headers, "Origin": "http://evil.example"})[0], 403)
+                    self.assertEqual(request("POST", "/api/projects", json.dumps(draft),
+                                             {"Content-Type": "text/plain"})[0], 415)
+                    self.assertEqual(request("POST", "/api/render", b" " * (MAX_RECIPE_BYTES + 1),
+                                             json_headers)[0], 413)
+                finally:
+                    server.shutdown()
 
 
 if __name__ == "__main__":

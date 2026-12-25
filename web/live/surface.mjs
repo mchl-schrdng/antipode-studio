@@ -1,4 +1,7 @@
-import {choices, clamp, defaults, fields, format, gestures as pilotGestures, previews as pilotPreviews, sourceId} from './session.mjs';
+import {choices, clamp, defaults, fields, format, knobRows, morphSourceIndex, previews as pilotPreviews, sourceId, trimsByEffect} from './session.mjs';
+import {cloudDial, colourMacro, focusCaption, isMacro, labelMacro, macroDisplay, macroMarks, markMacros, morphReference} from './macros.mjs';
+import {formatValue} from './set.mjs';
+
 export const pad = x => String(x).padStart(2,'0');
 export const clock = t => Math.floor(t/60) + ':' + pad(Math.floor(t%60));
 const icons = {
@@ -11,11 +14,13 @@ const icons = {
   reset:'<path d="M4 10A8.3 8.3 0 1 1 5 17M4 4V10H10"/>',
   timing:'<path d="M3 19V6M9 19V12M15 19V9M21 19V12"/>',
   close:'<path d="M5 5L19 19M5 19L19 5"/>',
+  camera:'<rect x="2" y="6" width="13" height="12" rx="2"/><path d="M15 10L22 6V18L15 14Z"/>',
   help:'<circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.2 2.4Q12 12 12 14M12 17v.15"/>',
   wave:'<path d="M2 10V14M6 7V17M10 3V21M14 9V15M18 6V18M22 10V14"/>',
   hardware:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8H6.1M10 8H10.1M14 8H14.1M18 8H18.1M6 12V16M10 12V16M14 12V16M18 12V16"/>',
   knobs:'<circle cx="12" cy="12" r="7"/><path d="M12 12L15 9M3 7Q5 3 10 2M21 7Q19 3 14 2"/>',
   lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14V17"/>',
+  unlock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0M12 14V17"/>',
   down:'<path d="M12 3V16M6 10L12 16L18 10M4 17V21H20V17"/>',
   s0:'<ellipse cx="12" cy="12" rx="10" ry="5" transform="rotate(-42 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="5" transform="rotate(42 12 12)"/>',
   s1:'<circle cx="8.5" cy="12" r="6.5"/><circle cx="15.5" cy="12" r="6.5"/>',
@@ -36,6 +41,77 @@ const roles = [
   'Crossfade between two variations at the same tempo.',
   'Extend the tail with an 8.4-second reverb.',
 ];
+
+// The preview belongs to this Live view. It never feeds the mixer or recorder.
+export function setupCamera(root, signal, media = navigator.mediaDevices) {
+  const button = root.getElementById('camera');
+  const panel = root.getElementById('viewfinder');
+  const video = panel.querySelector('video');
+  const status = panel.querySelector('span');
+  let request = 0;
+
+  function close(message = '') {
+    request++;
+    video.srcObject?.getTracks().forEach(track => track.stop());
+    video.srcObject = null;
+    video.hidden = true;
+    panel.hidden = !message;
+    status.textContent = message;
+    button.setAttribute('aria-pressed','false');
+    button.title = message ? 'Retry camera preview' : 'Camera preview';
+  }
+
+  panel.onclick = () => close();
+  button.onclick = async () => {
+    if (signal.aborted) return;
+    if (button.getAttribute('aria-pressed') === 'true') return close();
+    if (!media?.getUserMedia) return close('Camera unavailable in this browser.');
+    const id = ++request;
+    button.setAttribute('aria-pressed','true');
+    button.title = 'Close camera preview';
+    panel.hidden = false;
+    status.textContent = 'Opening camera…';
+    try {
+      const preferred = async () => (await media.enumerateDevices()).find(
+        d => d.kind === 'videoinput' && /StreamCam/i.test(d.label)
+      );
+      // Some browsers reveal device names only after the first permission grant.
+      let camera = await preferred();
+      while (id === request) {
+        const constraints = {width:{ideal:640}, height:{ideal:360}, frameRate:{ideal:24}};
+        if (camera) constraints.deviceId = {exact:camera.deviceId};
+        const stream = await media.getUserMedia({video:constraints, audio:false});
+        if (id !== request) return stream.getTracks().forEach(track => track.stop());
+        video.srcObject = stream;
+        const [track] = stream.getVideoTracks();
+        if (!camera && !/StreamCam/i.test(track.label)) {
+          camera = await preferred();
+          if (id !== request) return;
+          if (camera) {
+            track.stop();
+            continue;
+          }
+        }
+        if (track.readyState === 'ended') return close('Camera disconnected. Click the camera to retry.');
+        track.onended = () => {
+          if (id === request) close('Camera disconnected. Click the camera to retry.');
+        };
+        video.title = track.label;
+        video.muted = true;
+        await video.play();
+        if (id !== request) return;
+        status.textContent = '';
+        video.hidden = false;
+        return;
+      }
+    } catch (error) {
+      if (id === request) close(error.name === 'NotAllowedError'
+        ? 'Camera blocked. Allow access and retry.'
+        : 'Camera unavailable. Click the camera to retry.');
+    }
+  };
+  signal.addEventListener('abort', () => close(), {once:true});
+}
 
 function motif(el,n) {
   // A different family of traces around the same point for each scene.
@@ -68,14 +144,6 @@ const dial = `<svg viewBox="0 0 48 48" aria-hidden="true">
   <circle class="track" cx="24" cy="24" r="20" pathLength="360"/>
   <circle class="arc" cx="24" cy="24" r="20" pathLength="360"/>
 </svg><span class="rotor"><i></i></span>`;
-
-function slider(i, field, onInput, focus, {names, gestures, initial}) {
-  return createSlider({
-    field, label:names[i] + ' · ' + (fields[field] ?? gestures[i]),
-    initial:initial[i][field], display:value => format(field,value),
-    onInput:value => onInput(i,field,value), focus:() => focus(i,field),
-  });
-}
 
 export function createSlider({field, label, initial, display, onInput, focus}) {
   const isFader = field === 'level';
@@ -134,22 +202,98 @@ export function createSlider({field, label, initial, display, onInput, focus}) {
   return {node,set};
 }
 
+// A focused caption opens these trims without changing any hardware mapping.
+export function createTrims(root, action, paramsAt) {
+  const panel = root.getElementById('effect-trims');
+  let index, sliders;
+  function sync() {
+    if (!panel.open) return;
+    const params = paramsAt(index);
+    for (const {key,input,output} of sliders) {
+      input.value = params[key];
+      output.textContent = formatValue(key,params[key]);
+      input.setAttribute('aria-valuetext',output.textContent);
+    }
+  }
+  return {
+    sync,
+    close() { if (panel.open) panel.close(); },
+    open(i, number, {key, label}) {
+      index = i;
+      root.getElementById('trim-title').textContent = label + ' ' + number;
+      const fields = trimsByEffect[key];
+      panel.querySelector('.guide-content').innerHTML = fields.map(({key,label}) =>
+        `<label for="${key}">${label}</label><input id="${key}" type="range" min="0" max="100" step="1">`
+        + `<output id="${key}-value" for="${key}"></output>`).join('');
+      sliders = fields.map(({key,initial}) => {
+        const input = root.getElementById(key);
+        const output = root.getElementById(key + '-value');
+        const update = value => { if (panel.open) action('trim',i,key,value); };
+        input.oninput = () => update(input.valueAsNumber);
+        input.ondblclick = () => update(initial);
+        return {key,input,output};
+      });
+      panel.showModal();
+      sync();
+    },
+  };
+}
+
+// The destination of the last control can differ from its physical column.
+export function createReadout(root) {
+  const panel = root.querySelector('.touch');
+  const target = root.getElementById('target');
+  const parameter = root.getElementById('parameter');
+  const value = root.getElementById('value');
+  const note = root.getElementById('macro-note');
+  const preview = macroDisplay(root);
+
+  function show({number,name,focused,key,label,params,pickup,colour,peaks,reason,morph}) {
+    const active = isMacro(key);
+    const hint = pickup ? (pickup.value < pickup.target ? 'Raise ↑ · ' : 'Lower ↓ · ') : '';
+    target.textContent = hint + (focused ? 'Focus ' : '') + number + ' · ' + name;
+    target.title = target.textContent;
+    target.classList.toggle('pickup',!!pickup);
+    parameter.textContent = label;
+    value.textContent = pickup ? pickup.value + ' → ' + pickup.target + '%' : formatValue(key,params[key]);
+    colourMacro(panel,key);
+    value.style.color = active ? 'var(--macro)' : colour;
+    panel.classList.toggle('show-macro',active);
+    const warning = reason || (!params.level ? 'Fader down' : '');
+    const source = key === 'morph' ? morph : null;
+    const legacy = key === 'cloud' && params.cloudLegacy ? 'Classic · Turn to 0 for new Cloud' : '';
+    note.textContent = active ? warning || source?.hint || legacy : '';
+    note.title = note.textContent;
+    note.classList.toggle('source',!!source && !warning && !source.bypass);
+    note.hidden = !note.textContent;
+    preview.show(active ? peaks ?? [] : null,active && !source?.bypass ? params[key] : 0,key,source?.peaks);
+  }
+  return {show,paint:preview.paint};
+}
+
 // Project labels enter text nodes and attributes only, never markup.
 export function createSurface(root, session, bank, action) {
   const $ = id => root.getElementById(id);
-  const {scenes} = session;
-  const {names, gestures = pilotGestures, sources,
-    previews = pilotPreviews, automatic = false} = bank;
+  const display = createReadout(root);
+  const trims = createTrims(root,action,i => session.controls[i]);
+  const {scenes, gestures, automatic} = session;
+  const {names, sources, previews = pilotPreviews} = bank;
   const initial = defaults(automatic);
-  const controlsInfo = {names, gestures, initial};
+  const toggle = document.createElement('button');
+  toggle.id = 'scene-focus';
+  toggle.title = 'Focus all 24 knobs · Click a channel name to switch · Click again to return';
+  toggle.onclick = () => action('focus');
+  $('quantize').before(toggle);
+  $('reset').querySelector('span').textContent = 'Reset all';
+  $('reset').title = 'Reset the effects, levels and mutes on all eight channels';
   const length = (bank.bars ?? 8) + (bank.bars === 1 ? ' bar' : ' bars');
   if (automatic) {
-    $('instructions').textContent = 'Each scene loops a section of the arrangement lasting ' + length
-      + '. Each pad shows the starting bar. Click a channel name to see its sources.';
+    $('instructions').textContent = 'Each scene loops ' + length
+      + '. Click the status below a waveform to see its sources. Lock a channel to keep its clip and effects across scene changes.';
     $('scene-help').textContent = scenes.map(s => s.key + ' · ' + s.name).join('   ');
   }
   for (const n of root.querySelectorAll('[data-icon]')) n.innerHTML = icon(n.dataset.icon);
-  let selected = automatic ? previews.findIndex(Boolean) : 2, parameter = 'space', sceneIndex = -1;
+  let column = session.index, parameter = 'space', sceneIndex = -1, referenceSlot;
   const steps = Array.from({length:32}, () => $('steps').appendChild(document.createElement('i')));
   const pads = scenes.map((scene,i) => {
     const pad = document.createElement('button');
@@ -168,35 +312,95 @@ export function createSurface(root, session, bank, action) {
     empty.textContent = '—';
     $('scenes').append(empty);
   }
-  function focus(index, key) {
-    selected = index;
-    parameter = key;
-    $('target').classList.remove('pickup');
-    $('target').textContent = pad(index+1) + '   ' + (strips[index].title ?? names[index]);
-    $('parameter').textContent = fields[key] ?? gestures[index];
-    $('value').textContent = format(key, session.controls[index][key]);
-    $('value').style.color = colours[index];
-    strips.forEach((s,i) => s.node.classList.toggle('selected',i === index));
+  let highlighted, focused;
+  function highlight() {
+    if (highlighted === session.index && focused === session.focus) return;
+    highlighted = session.index;
+    focused = session.focus;
+    toggle.textContent = 'Focus ' + pad(highlighted+1);
+    toggle.setAttribute('aria-pressed',String(focused));
+    strips.forEach((s,n) => {
+      s.node.classList.toggle('selected',n === highlighted);
+      s.select.setAttribute('aria-pressed',String(focused && n === highlighted));
+    });
+  }
+  function readout(i, field, pickup) {
+    const {index, key, label} = session.control(i,field);
+    if (!pickup) {
+      column = i;
+      parameter = field;
+      if (!session.focus && field !== 'mute') session.index = index;
+    }
+    const strip = strips[index], params = session.controls[index];
+    display.show({
+      number:pad(index+1), name:strip.title ?? names[index], focused:session.focus && session.index === index,
+      key,label,params,pickup,colour:colours[index],peaks:bank.clips[strip.preview]?.peaks,morph:strip.morph,
+      reason:params.mute ? 'Muted' : !session.slots[index] ? 'No clip in this scene' : '',
+    });
+    highlight();
+  }
+  function slider(i, field, {index,key,label} = session.control(i,field)) {
+    return createSlider({
+      field, label:names[index] + ' · ' + label,
+      initial:initial[index][key], display:value => formatValue(key,value),
+      onInput:value => action('input',i,field,value), focus:() => readout(i,field),
+    });
+  }
+  function dials() {
+    trims.close();
+    if (session.focus && $('bank').classList.contains('compact')) $('reduce').click();
+    $('bank').classList.toggle('focused',session.focus);
+    const rail = root.querySelector('.rail .dials');
+    rail.innerHTML = session.focus ? '<div>01</div><div>02</div><div>03</div>'
+      : '<div>Filter</div><div>Space</div><div>Macro</div><div></div>';
+    strips.forEach(({node,controls},i) => {
+      const container = node.querySelector('.dials');
+      container.replaceChildren();
+      for (const field of knobRows) {
+        const destination = session.control(i,field);
+        const {index,key} = destination;
+        const control = controls[field] = slider(i,field,destination);
+        control.set(session.controls[index][key]);
+        labelMacro(control.node,destination);
+        if (session.focus) {
+          const cell = document.createElement('div'), number = pad(index+1);
+          cell.className = 'cell';
+          cell.append(control.node,focusCaption(destination,number,() => trims.open(index,number,destination)));
+          container.append(cell);
+        } else container.append(control.node);
+      }
+      if (!session.focus) {
+        const caption = document.createElement('div');
+        caption.className = 'gesture-name';
+        caption.textContent = gestures[i];
+        container.append(caption);
+      }
+    });
   }
   function showChannel(i) {
-    const active = scenes.filter(scene => scene.slots[i]).map(scene => scene.name);
-    const list = choices.map(key => '<dt>'+(fields[key]??gestures[i])+'</dt><dd>'+format(key,session.controls[i][key])+'</dd>').join('');
+    const active = scenes.filter(scene => scene.slots[i]);
+    const macro = session.macros?.[i] ?? 'gesture';
     $('channel-title').textContent = pad(i+1) + '   ' + names[i];
     const info = $('details');
-    info.innerHTML = '<p></p><dl><dt>Source</dt><dd></dd><dt>Playback</dt><dd></dd><dt>Scenes</dt><dd></dd>'
-      + list + '</dl><button class="box" id="restore">Reset this channel</button>';
-    info.querySelector('p').textContent = automatic ? echoHint : roles[i];
-    const [source, mode, used] = info.querySelectorAll('dd');
-    source.textContent = sources[i];
-    mode.textContent = (!automatic && i === 7 ? 'One-shot' : 'Loop') + ' · ' + length;
-    used.textContent = active.join(', ') || 'No audible clips';
+    info.innerHTML = '<p></p><dl></dl><button class="box" id="restore">Reset this channel</button>';
+    info.querySelector('p').textContent = !automatic ? roles[i] : macro === 'gesture' ? echoHint
+      : 'The bottom knob controls ' + gestures[i] + '.';
+    const list = info.querySelector('dl');
+    function detail(label, value) {
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = label;
+      dd.textContent = value;
+      list.append(dt,dd);
+    }
+    detail('Source',sources[i]);
+    detail('Playback',(!automatic && i === 7 ? 'One-shot' : 'Loop') + ' · ' + length);
+    detail('Scenes',active.map(scene => scene.name).join(', ') || 'No audible clips');
+    for (const field of choices) {
+      const key = field === 'gesture' ? macro : field;
+      detail(fields[field] ?? gestures[i],formatValue(key,session.controls[i][key]));
+    }
     if (automatic) {
-      for (const scene of scenes.filter(s => s.slots[i])) {
-        const dt = document.createElement('dt'), dd = document.createElement('dd');
-        dt.textContent = scene.name;
-        dd.textContent = bank.clips[sourceId(scene.slots[i])].label;
-        info.querySelector('dl').append(dt, dd);
-      }
+      for (const scene of active) detail(scene.name,bank.clips[sourceId(scene.slots[i])].label);
     }
     $('restore').onclick = () => { action('reset', i); $('channel').close(); };
     $('channel').showModal();
@@ -207,30 +411,46 @@ export function createSurface(root, session, bank, action) {
     node.style.setProperty('--accent',colours[i]);
     node.setAttribute('aria-label',name);
     node.innerHTML = `
-      <button class="head">
-        <span class="channel-title"><small>${pad(i+1)}</small><b></b></span>
-        <span class="wave"></span><span class="state"></span>
-      </button>
-      <div class="dials"><div class="gesture-name">${gestures[i]}</div></div>
+      <div class="head">
+        <button class="scene-select">
+          <span class="channel-title"><small>${pad(i+1)}</small><b></b>${macroMarks}</span>
+          <span class="wave"></span>
+        </button>
+        <div class="scene-status">
+          <button class="state"></button>
+          <button class="scene-lock"></button>
+        </div>
+      </div>
+      <div class="dials"></div>
       <div class="gain"><div class="meter" aria-hidden="true"><i></i></div><output></output></div>
-      <button class="mute" aria-keyshortcuts="${i+1}">Mute <kbd>${i+1}</kbd></button>`;
+      <div class="channel-actions">
+        <button class="mute" aria-keyshortcuts="${i+1}">Mute <kbd>${i+1}</kbd></button>
+        <button class="channel-reset">${icon('reset',16)}</button>
+      </div>`;
     $('bank').append(node);
     const child = selector => node.querySelector(selector);
-    child('.head').title = 'Details · ' + name;
-    child('.head').setAttribute('aria-label', 'Details · ' + name);
+    const select = child('.scene-select'), state = child('.state');
+    select.title = 'Focus · ' + name;
+    select.setAttribute('aria-label',select.title);
+    select.onclick = () => action('select',i);
+    state.title = 'Details · ' + name;
+    state.setAttribute('aria-label',state.title);
+    state.onclick = () => showChannel(i);
+    const lock = child('.scene-lock');
+    lock.setAttribute('aria-label','Lock · ' + name);
+    lock.onclick = () => action('lock',i);
     child('.channel-title b').textContent = name;
     child('.mute').title = 'Mute or unmute ' + name + ' · ' + (i+1);
     child('.mute').setAttribute('aria-label', 'Mute · ' + name);
-    const controls = {};
-    for (const key of choices) {
-      const control = controls[key] = slider(i, key, (...args) => action('input',...args), focus, controlsInfo);
-      if (key === 'level') child('.gain').prepend(control.node);
-      else child('.gesture-name').before(control.node);
-    }
+    const restore = child('.channel-reset');
+    restore.setAttribute('aria-label','Reset effects · ' + name);
+    restore.title = 'Reset effects · ' + name + ' · Keep volume and mute';
+    restore.onclick = () => action('resetEffects',i);
+    const controls = {level:slider(i,'level')};
+    child('.gain').prepend(controls.level.node);
     const mute = child('.mute');
     mute.onclick = () => action('mute',i);
-    child('.head').onclick = () => showChannel(i);
-    return {node, mute, controls, wave:child('.wave'), state:child('.state'),
+    return {node, mute, controls, wave:child('.wave'), select, state, lock,
       level:child('output'), meter:child('.meter i'), peak:0};
   });
   names.forEach((name, i) => {
@@ -242,19 +462,23 @@ export function createSurface(root, session, bank, action) {
   });
 
   function input(i,key) {
-    const strip = strips[i], value = session.controls[i][key];
+    const strip = strips[i], control = session.control(i,key);
+    const value = session.controls[control.index][control.key];
     if (key === 'mute') {
       strip.mute.setAttribute('aria-pressed',String(value));
       strip.node.classList.toggle('muted', value);
     } else {
       strip.controls[key].set(value);
+      if (isMacro(control.key)) markMacros(strips[control.index],session.controls[control.index]);
       if (key === 'level') strip.level.textContent = format(key,value);
     }
   }
   function sync() {
+    trims.sync();
     const {pending, scene, silent} = session;
     const changed = scene !== sceneIndex;
-    if (scene !== sceneIndex) {
+    let updateReadout = changed;
+    if (changed) {
       sceneIndex = scene;
       motif($('motif'),scene);
       $('scene-index').textContent = 'Scene ' + pad(scene+1);
@@ -267,35 +491,62 @@ export function createSurface(root, session, bank, action) {
       p.classList.toggle('queued',pending?.scene === i);
       p.disabled = silent;
     });
+    // Queued previews must never replace a locked or currently playing reference.
+    const reference = session.slots[morphSourceIndex] ?? 0;
+    if (referenceSlot !== reference) {
+      referenceSlot = reference;
+      const clip = bank.clips[sourceId(reference)];
+      const name = reference && (clip?.title ?? names[morphSourceIndex]);
+      strips.forEach((strip,i) => {
+        strip.morph = morphReference(i,name,clip?.peaks);
+        markMacros(strip,session.controls[i]);
+      });
+      updateReadout = true;
+    }
     strips.forEach((strip,i) => {
-      const slot = scenes[scene].slots[i];
-      const next = pending && scenes[pending.scene].slots[i];
+      const slot = session.slots?.[i] ?? scenes[scene].slots[i];
+      const next = pending && (pending.slots?.[i] ?? scenes[pending.scene].slots[i]);
       const upcoming = next && next !== slot;
       const preview = sourceId(slot || next || previews[i]);
       if (preview !== strip.preview) {
         const clip = bank.clips[preview];
         wave(strip.wave, clip?.peaks ?? []);
         if (automatic) {
+          updateReadout = true;
           strip.title = clip?.title ?? names[i];
           strip.node.querySelector('.channel-title b').textContent = strip.title;
-          strip.node.querySelector('.head').title = clip?.label ?? sources[i];
+          strip.select.title = 'Focus · ' + (clip?.label ?? sources[i]);
         }
         strip.preview = preview;
         strip.needle = strip.wave.querySelector('i');
       }
+      const locked = Boolean(session.locked?.[i]);
+      if (locked !== strip.locked) {
+        strip.locked = locked;
+        strip.lock.innerHTML = icon(locked ? 'lock' : 'unlock',16);
+        strip.lock.setAttribute('aria-pressed',String(locked));
+      }
+      strip.lock.disabled = silent || !slot;
+      const origin = slot && slot !== scenes[scene].slots[i] ? scenes.findIndex(s => s.slots[i] === slot) : -1;
+      const from = origin < 0 ? '' : ' · From ' + scenes[origin].name;
+      strip.lock.title = (locked ? 'Unlock for the next scene' : slot ? 'Keep clip and effects across scenes' : 'No clip to lock') + from;
+      strip.lock.setAttribute('aria-description',strip.lock.title);
       strip.node.classList.toggle('open',!!slot && !silent);
       strip.node.classList.toggle('coming',!!upcoming && !silent);
       const state = silent ? 'Silence' : session.controls[i].mute ? 'Muted' : session.controls[i].level === 0 ? 'At zero'
         : !previews[i] ? 'No clip' : !slot ? upcoming ? 'Queued' : 'Waiting'
-        : automatic ? 'Loop' : i===5 ? bank.clips[preview].label : i===7 ? 'One-shot' : 'Loop';
+        : !automatic && i === 7 ? 'One-shot'
+        : origin >= 0 ? 'Scene ' + pad(origin+1)
+        : !automatic && i === 5 ? bank.clips[preview].label : 'Loop';
       strip.state.textContent = state;
       strip.stateText = state;
-      strip.node.querySelector('.head').setAttribute('aria-description', state);
+      strip.state.setAttribute('aria-description',state + from);
     });
-    if (automatic && changed) focus(selected, parameter);
+    if (updateReadout) readout(column,parameter);
   }
   let lastBeat = -1;
   function paint(now, live) {
+    if (live) display.paint();
     const bars = session.bars(now);
     const beat = Math.floor(bars*4);
     if (beat !== lastBeat) {
@@ -317,20 +568,24 @@ export function createSurface(root, session, bank, action) {
     });
   }
   function reset() {
-    strips.forEach((_,i) => [...choices,'mute'].forEach(key => input(i,key)));
-    focus(selected,parameter);
+    strips.forEach((strip,i) => {
+      for (const key of [...choices,'mute']) input(i,key);
+      markMacros(strip,session.controls[i]);
+    });
     sync();
+    readout(column,parameter);
   }
+  dials();
   reset();
   function pickup(data) {
-    if (!data) return focus(selected,parameter);
-    const {index,field,value,target} = data;
-    focus(index,field);
-    $('target').classList.add('pickup');
-    $('target').textContent += value < target ? ' · Raise ↑' : ' · Lower ↓';
-    $('value').textContent = value + ' → ' + target + '%';
+    if (data) readout(data.index,data.field,data);
+    else readout(session.focus ? column : session.index,parameter);
   }
-  return {sync,paint,input,focus,reset,pickup,gestures};
+  function selection() {
+    if (session.focus) readout(...cloudDial);
+    else readout(session.index,'filter');
+  }
+  return {sync,paint,input,readout,reset,pickup,dials,selection};
 }
 
 export function meterRatio(peak) {

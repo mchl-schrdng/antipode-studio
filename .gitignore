@@ -16,12 +16,15 @@ audition-*/
 
 # Logs & local env
 *.log
+*.tmp
 .env
+.env.*
 
 # Local projects, performance plans and recordings
 projects/
 audio/
-*.score.json
+/provenance/
+/live/
 *.live.json
 *.aif
 *.aiff
@@ -30,3 +33,12 @@ audio/
 *.ogg
 *.mid
 *.midi
+*.wave
+*.aifc
+*.aac
+*.opus
+*.pcm
+*.mov
+*.mp4
+*.webm
+*.score.json

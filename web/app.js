@@ -393,7 +393,7 @@ async function save() {
         const saved = await api('projects/' + snapshot.id, snapshot, 'PUT');
         project.revision = saved.revision;
         rememberProject(saved);
-        if (!dirty) status('Saved on this Mac');
+        if (!dirty) status('Saved locally');
       } catch (error) {
         if (error.status !== 409) {
           dirty = true;
@@ -875,7 +875,7 @@ function activate(data) {
   loadSources();
   renderTimeline();
   inspector();
-  status('Saved on this Mac');
+  status('Saved locally');
 }
 
 async function openProject(id) {

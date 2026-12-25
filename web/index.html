@@ -92,9 +92,9 @@
           <div class="arrangement-tools">
             <div class="view-controls" role="group" aria-label="Track display">
               <div class="segmented" role="group" aria-label="Track height">
-                <button id="density-compact" type="button" data-density="compact" aria-pressed="false" title="Compact tracks">S</button>
-                <button id="density-normal" type="button" data-density="normal" aria-pressed="true" title="Standard tracks">M</button>
-                <button id="density-large" type="button" data-density="large" aria-pressed="false" title="Large tracks">L</button>
+                <button type="button" data-density="compact" aria-pressed="false" title="Compact tracks">S</button>
+                <button type="button" data-density="normal" aria-pressed="true" title="Standard tracks">M</button>
+                <button type="button" data-density="large" aria-pressed="false" title="Large tracks">L</button>
               </div>
               <label class="timeline-mode">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 18L8 9 15 15 22 5"/><circle cx="8" cy="9" r="2"/><circle cx="15" cy="15" r="2"/></svg>
@@ -115,7 +115,7 @@
               <button id="solo-clear" type="button" class="solo-clear" hidden title="Clear all solos">Solo ×</button>
             </div>
             <div class="add-actions">
-              <button id="open-creator" class="creator-open" type="button" aria-haspopup="dialog" title="Create an Antipode sound or riff"><span aria-hidden="true">✦</span> New sound</button>
+              <button id="open-creator" class="creator-open" type="button" aria-haspopup="dialog" title="Create an Antipode sound"><span aria-hidden="true">✦</span> New sound</button>
               <button id="open-library" class="library-open" type="button" aria-haspopup="dialog"><span aria-hidden="true">＋</span> Library</button>
               <button id="detail-toggle" type="button" aria-controls="track-details" aria-expanded="true" aria-label="Inspector" title="Inspector">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4V20"/></svg> <span>Inspector</span>
@@ -287,9 +287,9 @@
               </label>
             </div>
             <div class="fx-settings fx-cloud-settings" id="fx-cloud-settings" role="group" aria-label="Granular cloud settings" hidden>
-              <div class="fx-cloud-presets" role="group" aria-label="VOID cloud presets">
+              <div class="fx-cloud-presets" role="group" aria-label="Granular cloud presets">
                 <span class="caption">Presets</span>
-                <button type="button" data-cloud-preset="mist" title="A dense, diffuse cloud inspired by VOID Mist">Mist</button>
+                <button type="button" data-cloud-preset="mist" title="A dense, diffuse granular cloud">Mist</button>
                 <button type="button" data-cloud-preset="pad" title="Long, soft grains that blend into a pad">Pad</button>
                 <button type="button" data-cloud-preset="shards" title="Short grains with scattered timing and pitch">Shards</button>
               </div>
@@ -548,8 +548,8 @@
       </div>
       <div class="wiim-row">
         <span class="wiim-dot" aria-hidden="true"></span>
-        <strong id="wiim-current">This Mac</strong>
-        <button id="wiim-stop" type="button" hidden>Switch to Mac</button>
+        <strong id="wiim-current">This computer</strong>
+        <button id="wiim-stop" type="button" hidden>Switch to local audio</button>
       </div>
       <p id="wiim-info" role="status" aria-live="polite"></p>
       <div id="wiim-picker">
@@ -588,7 +588,7 @@
         <button id="creator-close" type="button" aria-label="Close">×</button>
       </div>
 
-      <div id="creator-synth-pane" class="creator-pane">
+      <div class="creator-pane">
         <div class="creator-section">
           <span class="caption">Sound templates</span>
           <div id="creator-templates" class="template-grid"></div>

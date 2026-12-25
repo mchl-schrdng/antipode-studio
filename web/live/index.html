@@ -14,6 +14,7 @@
     </div>
     <slot></slot>
     <button id="plan" class="box" title="Set up Launch Control XL 3" aria-label="Set up Launch Control XL 3"><i data-icon="hardware"></i><span>Launch Control XL 3</span></button>
+    <button id="camera" class="tool" aria-label="Camera preview" aria-pressed="false" aria-controls="viewfinder" title="Camera preview" data-icon="camera"></button>
     <button id="help" class="tool" aria-label="Help and shortcuts" title="Help and shortcuts" data-icon="help"></button>
   </header>
 
@@ -26,14 +27,20 @@
     <div class="transport">
       <button id="play" aria-label="Start playback" title="Play · Space" data-icon="play"></button>
       <div class="readout">
-        <div class="numbers"><span id="time">001.1</span><span id="tempo">143.86 BPM</span></div>
+        <div class="numbers"><span id="time">001.1</span><span id="tempo">—</span></div>
         <div id="steps" aria-hidden="true"></div>
       </div>
     </div>
     <div class="touch" aria-live="off">
+      <canvas id="macro-wave" width="384" height="144" aria-hidden="true"></canvas>
       <div class="supertitle" id="target"></div>
       <div class="amount"><span id="parameter"></span><strong id="value"></strong></div>
+      <span id="macro-note" hidden></span>
     </div>
+    <button id="viewfinder" aria-label="Close camera preview" title="Close camera preview" hidden>
+      <video hidden muted playsinline disablepictureinpicture aria-label="Camera preview"></video>
+      <span role="status"></span>
+    </button>
   </div>
   <main id="console" tabindex="-1">
     <div class="bank" id="bank">
@@ -75,8 +82,20 @@
   <div class="dialog-top"><h2 id="guide-title">Playing live</h2><button class="close" aria-label="Close" data-icon="close"></button></div>
   <div class="guide-content">
     <p id="instructions">Start with <b>Orbits</b>. Turn up Stretch on channel 3, then switch to <b>Fusion</b>. Listen to channel 6 before triggering <b>Impact</b>.</p>
-    <p>Select a scene and press Play. During playback, press a queued scene again to cancel it, or select another to replace it. The transition locks just before the downbeat. You can adjust levels, effects and mutes throughout.</p>
+    <p>Select a scene and press Play. Click a queued scene to cancel or choose another to replace it before the downbeat. Click a channel name to focus all 24 knobs. Click again to return. The arrow beside Mute resets effects only.<br><br>
+      <b>Launch Control · Bottom row 1–5</b><br>Tap to keep your mix. Double-tap within 300 ms to launch with original levels and effects on unlocked channels. This starts playback even when stopped.<br><br>
+      <b>Under faders · Focus + Mute</b><br>Tap once to enter or leave Focus. Double-tap to mute or unmute without changing Focus.<br><br>
+      <b>Lock a channel</b><br>Click the padlock or hold a momentary button under a fader for 550 ms. With Toggle buttons, tap three times in Focus + Mute or twice in Mute. Repeat to unlock. Your clip keeps playing until the next launch.</p>
     <dl>
+      <dt>Focus</dt><dd>The knobs above the faders follow the selected channel. Turn each to zero to bypass it. Faders keep their own channels.</dd>
+      <dt>1 · Freeze</dt><dd>Hold the current sound.</dd>
+      <dt class="morph">2 · Morph</dt><dd>Shape this channel with the sound of channel 08 before its fader. In Groups, the source is group 8. Morph bypasses the source itself and silent inputs.</dd>
+      <dt class="rift">3 · Rift</dt><dd>Add grit and distortion while keeping the low end intact.</dd>
+      <dt class="gong">4 · Gong</dt><dd>Turn attacks into ringing metal.</dd>
+      <dt class="cloud">5 · Cloud</dt><dd>Chop, stretch and reverse. Hold a fragment at 91% and release below 86%. Click Cloud for Size, Density and Spread.</dd>
+      <dt class="spectre">6 · Spectre</dt><dd>Bring out metallic resonances in the sound.</dd>
+      <dt class="warp">7 · Warp</dt><dd>Bend playback speed and reverse fragments in tempo.</dd>
+      <dt>8 · Resonator</dt><dd>Click Resonator to set Root and Chord.</dd>
       <dt>Drag ↑ ↓</dt><dd>Turn a knob or move a fader. Hold Shift for fine adjustments. Double-click to restore its initial value.</dd>
       <dt>1 to 8</dt><dd>Mute or unmute a channel.</dd>
       <dt>O F D T R</dt><dd id="scene-help">Orbits, Fusion, Impact, Trance, Dissolution.</dd>
@@ -94,7 +113,7 @@
     <button class="close" aria-label="Close" data-icon="close"></button>
   </div>
   <div class="guide-content">
-    <p id="connection" role="status">Connect the controller via USB and use the Mode button to select custom mode 16.</p>
+    <p id="connection" role="status">Connect the controller via USB and use Mode to select Custom Mode 16. Exit the mode picker before playing.</p>
     <div class="ports">
       <select id="port" aria-label="MIDI input" hidden></select>
       <button class="box primary" id="connect" hidden>Connect</button>
@@ -102,7 +121,9 @@
       <button id="scan-web" class="box" hidden>Web MIDI</button>
       <button id="test" class="box" hidden>Silent test</button>
       <button class="box" id="disconnect" hidden>Disconnect</button>
-      <label id="button-mode" hidden>Buttons <select id="buttons"><option value="press">Momentary</option><option value="toggle">Toggle</option></select></label>
+      <label id="upper-row" hidden>Under faders <select id="upper-action"><option value="mute">Mute</option><option value="focus">Focus + Mute</option></select></label>
+      <label id="lower-row" hidden>Bottom button 7 <select id="pad-seven"><option value="record">Record</option><option value="reset">Reset focused FX</option></select></label>
+      <label id="button-mode" hidden>Buttons <select id="buttons"><option value="press">Momentary</option><option value="toggle">Toggle</option><option value="mixed">Momentary top · Toggle bottom</option></select></label>
     </div>
     <div class="map-title">
       <h3>Controls</h3>
@@ -119,6 +140,10 @@
 <dialog id="groups" aria-labelledby="groups-title">
   <div class="dialog-top"><h2 id="groups-title">Performance plan</h2><button class="close" aria-label="Close" data-icon="close"></button></div>
   <div class="guide-content" id="group-editor"></div>
+</dialog>
+<dialog id="effect-trims" aria-labelledby="trim-title">
+  <div class="dialog-top"><h2 id="trim-title"></h2><button class="close" aria-label="Close" data-icon="close"></button></div>
+  <div class="guide-content"></div>
 </dialog>
 <dialog id="channel" aria-labelledby="channel-title">
   <div class="dialog-top"><h2 id="channel-title"></h2><button class="close" aria-label="Close" data-icon="close"></button></div>

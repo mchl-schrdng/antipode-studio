@@ -75,7 +75,10 @@ test('the MIDI legend follows assignments, empty columns, Focus and group names'
   ]);
   desk.focus = true;
   const focus = layout();
-  assert.equal(focus[2].controls[7].name, 'Track 10 · Spread');
+  assert.deepEqual(focus[2].controls.map(({cc,name}) => [cc,name]), [
+    [29,'Track 10 · Freeze'], [30,'Track 10 · Morph'], [31,'Track 10 · Rift'], [32,'Track 10 · Gong'],
+    [33,'Track 10 · Cloud'], [34,'Track 10 · Spectre'], [35,'Track 10 · Warp'], [36,'Track 10 · Resonator'],
+  ]);
   assert.deepEqual(focus.slice(3), rows.slice(3));
   set.groups[2].name = 'Drums';
   desk.page(desk.pages,2);
@@ -128,7 +131,7 @@ test('an empty score or a missing active sound fails before opening a surface', 
 });
 
 // Keep the real song, surface and MIDI decoder. Only the DOM is inert.
-function rehearsal(t) {
+function rehearsal(t, count = 10) {
   function element() {
     const nodes = new Map();
     const find = key => {
@@ -140,6 +143,7 @@ function rehearsal(t) {
       classList:{add(){}, toggle(){}, contains:() => false}, dataset:{}, style:{setProperty(){}},
       firstChild:{}, firstElementChild:{}, previousElementSibling:{}, children:[{}, {}, {}, {}],
       append(...nodes){ this.children.push(...nodes); }, prepend(){}, before(){}, remove(){}, replaceChildren(){}, setAttribute(){},
+      showModal() { this.open = true; }, close() { this.open = false; },
     };
   }
   for (const [key,value] of Object.entries({document:{createElement:element}, Option:class {}})) {
@@ -147,7 +151,7 @@ function rehearsal(t) {
     Object.defineProperty(globalThis,key,{configurable:true,value});
     t.after(() => old ? Object.defineProperty(globalThis,key,old) : delete globalThis[key]);
   }
-  const project = song();
+  const project = song(count);
   const buffer = {sampleRate:100, length:100, numberOfChannels:1, getChannelData:() => new Float32Array(100)};
   const buffers = new Map(project.tracks.map(track => [track.id,buffer]));
   const root = element();
@@ -191,17 +195,17 @@ test('switching pages and Focus re-arms pickup before writing to another channel
   assert.equal(tracks[0].params.level, 50);
   press(102); // Track 10
   press(65); // Focus
-  send(36,44,127); // Last encoder, even though only two faders are in use
-  assert.equal(tenth.params.cloudSpray, 100);
+  send(36,0,127); // Last encoder, even though only two faders are in use
+  assert.equal(tenth.params.resonator, 100);
   send(5,110,60);
   assert.equal(ninth.params.level, 47);
   assert.equal(tenth.params.level, 80);
   press(103);
   send(36,110);
-  assert.equal(ninth.params.cloudSpray, 35);
-  send(36,40);
-  assert.equal(ninth.params.cloudSpray, 31);
-  assert.equal(tenth.params.cloudSpray, 100);
+  assert.equal(ninth.params.resonator, 0);
+  send(36,0,40);
+  assert.equal(ninth.params.resonator, 31);
+  assert.equal(tenth.params.resonator, 100);
   ninth.group = 0;
   press(47); // Groups
   press(37);
@@ -267,4 +271,150 @@ test('Focus preserves captured faders, bank pads stop at the edge and hidden sol
   game.action('clearSolo');
   assert.equal(tracks[0].solo,false);
   assert.equal(tracks[8].params.level,63);
+});
+
+test('Cloud shows the real channel on sparse banks and refreshes solo and mute warnings', t => {
+  const {game,root,press,send} = rehearsal(t);
+  const target = root.getElementById('target');
+  const note = root.getElementById('macro-note');
+  press(107);
+  game.action('select',1);
+  assert.equal(target.textContent,'Focus 10 · Track 10');
+  assert.equal(root.getElementById('parameter').textContent,'Cloud');
+  game.action('select',4); // This bank has no fifth channel.
+  assert.equal(game.midi.focused(),true);
+  send(33,110);
+  assert.match(target.textContent,/Lower ↓.*Focus 10/);
+  send(33,0,64);
+  assert.equal(game.mixer.set.tracks[9].params.cloud,50);
+  assert.equal(root.getElementById('value').textContent,'50%');
+  game.action('mute',1);
+  assert.equal(note.textContent,'Muted');
+  game.action('mute',1);
+  assert.equal(note.hidden,true);
+  game.action('solo',0);
+  assert.equal(note.textContent,'Muted by solo');
+  game.action('clearSolo');
+  assert.equal(note.hidden,true);
+  game.mixer.set.tracks[9].group = 0;
+  press(47);
+  assert.equal(target.textContent,'Focus G1 · Group 1');
+  send(33,0,127);
+  assert.equal(game.mixer.set.groups[0].params.cloud,100);
+  assert.equal(game.mixer.set.tracks[9].params.cloud,50);
+});
+
+test('Song keeps Cloud trims assignable outside Focus and routes Spectre and Warp to groups', t => {
+  const {game,root,press,send} = rehearsal(t);
+  const {tracks,groups} = game.mixer.set;
+  game.action('bind',0,'filter','cloudSize');
+  game.action('bind',0,'space','cloudDensity');
+  send(13,33,127);
+  send(21,50,0);
+  assert.equal(tracks[0].params.cloudSize,100);
+  assert.equal(tracks[0].params.cloudDensity,0);
+  tracks[0].group = 0;
+  press(47);
+  game.action('select',0);
+  send(34,0,127);
+  assert.equal(root.getElementById('target').textContent,'Focus G1 · Group 1');
+  assert.equal(root.getElementById('parameter').textContent,'Spectre');
+  assert.equal(groups[0].params.spectre,100);
+  send(35,0,64);
+  assert.equal(root.getElementById('parameter').textContent,'Warp');
+  assert.equal(groups[0].params.warp,50);
+  game.action('mute',0);
+  assert.equal(root.getElementById('macro-note').textContent,'Muted');
+  assert.equal(tracks[0].params.spectre,0);
+  assert.equal(tracks[0].params.warp,0);
+});
+
+test('Morph always points to absolute track 8 or group 8, including on a sparse bank', t => {
+  const {game,root,press,send} = rehearsal(t);
+  const {tracks,groups} = game.mixer.set;
+  const hint = root.getElementById('macro-note');
+  game.action('select',7);
+  send(30,0,64);
+  assert.equal(hint.textContent,'Bypass · Source 08');
+  assert.equal(root.getElementById('bank').children.at(-1).querySelector('.morph-mark').hidden,true);
+  press(46);
+  send(30,0,64);
+  assert.equal(hint.textContent,'From 08 · Track 8');
+  assert.equal(tracks[8].params.morph,50);
+  tracks[0].group = 0;
+  press(47);
+  send(30,0,127);
+  assert.equal(hint.textContent,'Bypass · G8 empty');
+  assert.equal(groups[0].params.morph,100);
+  press(47);
+  tracks[9].group = 7;
+  press(47);
+  send(30,127,64);
+  assert.equal(hint.textContent,'From G8 · Group 8');
+  assert.equal(groups[0].params.morph,50);
+});
+
+test('Morph on short songs stays bypassed and gives a reason', t => {
+  const {game,root,send} = rehearsal(t,3);
+  game.action('select',1);
+  send(30,0,64);
+  assert.equal(root.getElementById('macro-note').textContent,'Bypass · 08 empty');
+  assert.equal(root.getElementById('bank').children.slice(-8)[1].querySelector('.morph-mark').hidden,true);
+});
+
+test('the Cloud caption edits the focused track on a sparse bank and closes on selection', t => {
+  const {game,root,press,send} = rehearsal(t);
+  const {tracks} = game.mixer.set;
+  press(46);
+  game.action('select',1);
+  const column = root.getElementById('bank').children.slice(-8)[4];
+  const caption = column.querySelector('.dials').children.at(-1).children.at(-1);
+  caption.onclick();
+  const panel = root.getElementById('effect-trims');
+  assert.equal(panel.open,true);
+  assert.equal(root.getElementById('trim-title').textContent,'Cloud 10');
+  send(35,0,127);
+  const density = root.getElementById('cloudDensity');
+  density.valueAsNumber = 100;
+  density.oninput();
+  assert.equal(root.getElementById('cloudDensity-value').textContent,'48 grains/s');
+  assert.equal(tracks[9].params.cloudDensity,100);
+  assert.equal(tracks[9].params.warp,100);
+  density.ondblclick();
+  assert.equal(tracks[9].params.cloudDensity,39);
+  const spread = root.getElementById('cloudSpray');
+  spread.valueAsNumber = 80;
+  spread.oninput();
+  assert.equal(tracks[9].params.cloudSpray,80);
+  assert.equal(root.getElementById('cloudSpray-value').textContent,'80%');
+  game.action('select',0);
+  assert.equal(panel.open,false);
+  density.valueAsNumber = 0;
+  density.oninput();
+  assert.equal(tracks[8].params.cloudDensity,39);
+  assert.equal(tracks[9].params.cloudDensity,39);
+});
+
+test('Resonator keeps its independent Root and Chord controls on the focused track', t => {
+  const {game,root,send} = rehearsal(t);
+  const {tracks} = game.mixer.set;
+  game.action('select',3);
+  const caption = root.getElementById('bank').children.at(-1).querySelector('.dials').children.at(-1).children.at(-1);
+  caption.onclick();
+  assert.equal(root.getElementById('trim-title').textContent,'Resonator 04');
+  for (const [key,label] of [['resonatorRoot','B'], ['resonatorChord','Diminished']]) {
+    const slider = root.getElementById(key);
+    slider.valueAsNumber = 100;
+    slider.oninput();
+    assert.equal(tracks[3].params[key],100);
+    assert.equal(root.getElementById(key+'-value').textContent,label);
+  }
+  send(36,0,64);
+  assert.equal(tracks[3].params.resonator,50);
+  assert.equal(tracks[7].params.resonator,0);
+  for (const [i,key,value] of [[3,'resonatorRoot',101],[3,'morph',12],[2,'cloudSize',18]]) {
+    const before = tracks[i].params[key];
+    game.action('trim',i,key,value);
+    assert.equal(tracks[i].params[key],before);
+  }
 });

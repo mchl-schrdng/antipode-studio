@@ -1,9 +1,12 @@
-import {createMixOutput} from '../audio.js';
-import {clamp, cutoffHz, gainDb, sourceId} from './session.mjs';
+import {createMixOutput, hasWorklets, releaseFx} from '../audio.js';
+import {clamp, cutoffHz, gainDb, initialParams, morphSourceIndex, sourceId} from './session.mjs';
+import {adjustStrip, createStrip} from './strip.mjs';
 import {TakeRecorder} from './take.js';
 
 const db = value => 10 ** (value / 20);
 const fade = .012;
+const inserts = Object.keys(initialParams).filter(key => !['level', 'filter', 'space', 'dub'].includes(key));
+
 function gain(ctx, value = 1) {
   const node = ctx.createGain();
   node.gain.value = value;
@@ -69,29 +72,63 @@ function strip(ctx, bus, i, tempo, values) {
     colour = filter(ctx, 'highshelf', i === 3 ? 2300 : 185);
     tone.connect(colour).connect(fader);
   } else tone.connect(fader);
-  fader.connect(mainMeter.node).connect(bus.mix);
-  fader.connect(send).connect(bus.space);
+  // Fade both paths independently of any last-second fader moves.
+  const dry = gain(ctx), wet = gain(ctx);
+  const gates = [dry, wet];
+  // Use one stable reference across partial recalls. The old and new
+  // sources follow the voice gates, independent of mute, FX and fader 8.
+  const reference = i === morphSourceIndex ? gain(ctx) : null;
+  if (reference) {
+    a.connect(reference);
+    b.connect(reference);
+    reference.connect(bus.morphSource);
+    gates.push(reference);
+  }
+  fader.connect(mainMeter.node).connect(dry).connect(bus.mix);
+  fader.connect(wet).connect(send).connect(bus.space);
+  let feedback;
   if (bus.automatic || i === 5) {
     echo = gain(ctx, 0);
     const delay = ctx.createDelay(2);
     delay.delayTime.value = .75 * 60 / tempo;
-    const feedback = gain(ctx, .4);
+    feedback = gain(ctx, .4);
     echo.connect(filter(ctx, 'highpass', 280)).connect(delay);
     delay.connect(filter(ctx, 'lowpass', 3200)).connect(feedback);
     feedback.connect(delay);
-    delay.connect(bus.mix);
-    bus.teardown.push(() => feedback.disconnect());
+    delay.connect(dry);
   }
   if (!bus.automatic && i === 7) {
     cathedral = gain(ctx, 0);
-    fader.connect(cathedral).connect(bus.vault);
+    wet.connect(cathedral).connect(bus.vault);
   }
-  if (!bus.automatic && i < 3) fader.connect(bus.release);
+  if (!bus.automatic && i < 3) wet.connect(bus.release);
   if (echo) fader.connect(echo);
 
+  // Keep the original filter, level and post-fader sends. Insert the extra
+  // processors once, before the fader, without touching any running voice.
+  let insert;
+  function configureInsert(initial, history = false) {
+    if (!insert) {
+      insert = createStrip(ctx);
+      if (!reference) insert.nodes.morphSource = bus.morphSource;
+      const source = colour ?? tone;
+      source.disconnect(fader);
+      source.connect(insert.input);
+      insert.nodes.volumeGain.connect(fader);
+    }
+    if (history) insert.history = true;
+    const params = {...values, filter: initialParams.filter, level: initialParams.level, space: 0};
+    if (echo) params.dub = 0;
+    const dsp = adjustStrip(insert, params, 60 / tempo, true, initial ? undefined : ctx.currentTime);
+    envelope(tone.Q, params.q ? dsp.q : -2.9, ctx, initial);
+  }
   function update(settings, initial = false) {
+    values = settings;
     const set = (param, value) => envelope(param, value, ctx, initial);
     const amount = settings.gesture / 100;
+    if (insert || (!echo && settings.dub) || inserts.some(key => settings[key] !== initialParams[key])) {
+      configureInsert(initial);
+    }
     set(tone.frequency, cutoffHz(settings.filter));
     set(fader.gain, settings.mute ? 0 : db(gainDb(settings.level)));
     set(send.gain, settings.space / 100 * .67);
@@ -103,8 +140,35 @@ function strip(ctx, bus, i, tempo, values) {
     if (echo) set(echo.gain, .68 * amount);
     if (cathedral) set(cathedral.gain, .86 * amount);
   }
-  update(values, true);
-  return {a, b, update, meter:mainMeter.read};
+  function dispose() {
+    dry.disconnect();
+    wet.disconnect();
+    reference?.disconnect();
+    feedback?.disconnect();
+    if (insert) releaseFx(insert.nodes);
+  }
+  try { update(values, true); }
+  catch (error) {
+    dispose();
+    throw error;
+  }
+  return {
+    a, b, update, dispose, meter: mainMeter.read,
+    arm(origin) {
+      if (!insert?.history && hasWorklets(ctx)) configureInsert(true, true);
+      if (insert?.nodes.warpOrigin) insert.nodes.warpOrigin.value = origin;
+    },
+    get cloudSource() { return insert?.nodes.texture?.parameters.get('cloudSource'); },
+    leave(at) {
+      for (const gate of gates) {
+        gate.gain.setValueAtTime(1, at - fade);
+        gate.gain.linearRampToValueAtTime(0, at);
+      }
+    },
+    keep(at) {
+      for (const gate of gates) gate.gain.cancelScheduledValues(at - fade);
+    }
+  };
 }
 
 /** One source group per live slot. Kept groups run through changes without retriggering. */
@@ -157,15 +221,20 @@ function decode64(data) {
 }
 
 // Decode before the first MIDI note, including when autoplay is blocked.
-export async function decodeClips(bank, signal) {
+export async function decodeClips(bank, signal, fetchClip) {
   const decoder = new OfflineAudioContext(2, 1, 48000);
-  await Promise.all(Object.values(bank.clips).map(async clip => {
-    const buffer = await decoder.decodeAudioData(decode64(clip.audio));
+  const entries = Object.entries(bank.clips);
+  // Limit concurrent transfers and decoding. Only decoded buffers stay resident.
+  async function decode([key, clip]) {
+    signal.throwIfAborted();
+    const bytes = bank.version === 2 ? await fetchClip(key, clip.sha256) : decode64(clip.audio);
+    const buffer = await decoder.decodeAudioData(bytes);
     signal.throwIfAborted();
     if (Math.abs(buffer.duration - clip.duration) > .005) throw Error('Cannot read clip · ' + clip.label);
     clip.buffer = buffer;
     delete clip.audio;
-  }));
+  }
+  for (let i = 0; i < entries.length; i += 4) await Promise.all(entries.slice(i,i+4).map(decode));
 }
 
 export class Mixer {
@@ -206,54 +275,131 @@ export class Mixer {
     if (this.listen) envelope(this.listen.gain,this.monitor,this.ctx,false);
   }
   begin(session, at) {
-    const ctx = this.ctx;
     this.output.gain.setValueAtTime(1, at);
+    this.live = this.#startBus(session, at);
+  }
+
+  #startBus({scenes,bar,scene,controls,slots}, at) {
+    const ctx = this.ctx;
     const mix = gain(ctx);
     mix.connect(this.input);
-    const bus = {mix, scenes:session.scenes, automatic:this.bank.automatic, teardown:[], bar:session.bar,
-      space:returnBus(ctx,this.space,mix), voices:[], next:null};
-    // Only the prepared bank has a second send for its finale.
+    const bus = {mix, scenes, automatic:this.bank.automatic, channels:[], bar, origin:at,
+      morphSource:gain(ctx), space:returnBus(ctx,this.space,mix), voices:[], next:null};
     if (!bus.automatic) {
       bus.vault = returnBus(ctx,this.vault,mix);
       bus.release = gain(ctx,0);
       bus.release.connect(bus.vault);
     }
-    this.live = bus;
-    bus.channels = session.controls.map((v,i) => strip(ctx,bus,i,this.bank.bpm,v));
-    this.schedule({scene:session.scene, at});
-    this.commit();
+    try {
+      controls.forEach((v,i) => bus.channels.push(strip(ctx,bus,i,this.bank.bpm,v)));
+      this.#queue(bus,{scene,at,slots});
+      bus.voices = bus.next;
+      bus.next = null;
+      return bus;
+    } catch (error) {
+      this.#release(bus,this.time,true);
+      throw error;
+    }
   }
   touch(index, values) { this.live?.channels[index].update(values); }
 
-  // Schedule audible changes immediately on the audio thread. Painting and
-  // JS timers only reconcile references and dispose of the previous voices.
-  schedule(pending) {
-    const bus = this.live;
-    if (!bus) return;
+  #queue(bus,{scene,at,slots = bus.scenes[scene].slots,controls,locked}) {
+    bus.boundary = at;
+    bus.release?.gain.setTargetAtTime(scene === 4 ? .68 : 0, at, .24);
+    bus.next = [];
+    // A partial recall keeps the shared room and the entire graph of each
+    // held strip. Only the unlocked channels need clean inserts and sends.
+    bus.nextChannels = controls ? bus.channels.slice() : null;
+    for (const [i,slot] of slots.entries()) {
+      const old = bus.voices[i];
+      if (locked?.[i] || (!controls && (old?.slot ?? 0) === slot)) {
+        bus.next.push(old ?? null);
+        continue;
+      }
+      let channel = bus.channels[i];
+      if (controls) {
+        channel = strip(this.ctx,bus,i,this.bank.bpm,controls[i]);
+        bus.nextChannels[i] = channel;
+        bus.channels[i].leave(at);
+      } else {
+        old?.leave(at);
+      }
+      if (slot) channel.arm(bus.origin);
+      bus.next.push(slot ? voice(this.ctx, this.bank, slot, channel, at, bus.bar) : null);
+      // A fresh strip has no outgoing grain memory. Reused strips change
+      // source at the audible boundary, never while a launch is just queued.
+      const source = channel.cloudSource;
+      if (source) {
+        if (controls || !bus.voices.length) source.value = slot;
+        else source.setValueAtTime(slot, at);
+      }
+    }
+  }
+
+  #cancel(bus) {
+    if (bus.replacement) {
+      bus.mix.gain.cancelScheduledValues(bus.boundary - fade);
+      this.#release(bus.replacement,this.time,true);
+      bus.replacement = null;
+    }
     if (bus.next) {
-      for (const v of bus.next) if (v && !bus.voices.includes(v)) v.stop(this.time);
+      for (const [i, voice] of bus.next.entries()) {
+        if (voice === bus.voices[i]) continue;
+        if (!bus.nextChannels) bus.channels[i].cloudSource?.cancelScheduledValues(bus.boundary);
+        voice?.stop(this.time);
+      }
+      if (bus.nextChannels) {
+        bus.nextChannels.forEach((channel, i) => {
+          if (channel === bus.channels[i]) return;
+          bus.channels[i].keep(bus.boundary);
+          channel.dispose();
+        });
+        bus.nextChannels = null;
+      }
       for (const v of bus.voices) v?.keep(bus.boundary);
       bus.release?.gain.cancelScheduledValues(bus.boundary);
       bus.next = null;
     }
+  }
+
+  // A fresh bus keeps outgoing edits, Freeze and delay tails out of the original mix.
+  schedule(pending) {
+    const bus = this.live;
+    if (!bus) return;
+    this.#cancel(bus);
     if (!pending) return;
-    const {scene,at} = pending;
-    bus.boundary = at;
-    bus.release?.gain.setTargetAtTime(scene === 4 ? .68 : 0, at, .24);
-    bus.next = bus.scenes[scene].slots.map((slot,i) => {
-      const old = bus.voices[i];
-      if (old?.slot === slot) return old;
-      old?.leave(at);
-      if (!slot) return null;
-      return voice(this.ctx, this.bank, slot, bus.channels[i], at, bus.bar);
-    });
+    const {scene,at,controls,slots,locked} = pending;
+    if (controls && !locked?.some(Boolean)) {
+      bus.replacement = this.#startBus({scenes:bus.scenes, bar:bus.bar, scene, controls, slots},at);
+      bus.boundary = at;
+      // End the old signal just before the new attack to avoid doubling a shared kick.
+      bus.mix.gain.setValueAtTime(1,at - fade);
+      bus.mix.gain.linearRampToValueAtTime(0,at);
+    } else {
+      try { this.#queue(bus,pending); }
+      catch (error) {
+        this.#cancel(bus);
+        throw error;
+      }
+    }
   }
   commit() {
     const bus = this.live;
-    if (!bus?.next) return;
-    for (const v of bus.voices) if (v && !bus.next.includes(v)) v.stop(bus.boundary + fade);
-    bus.voices = bus.next;
-    bus.next = null;
+    if (bus?.replacement) {
+      this.live = bus.replacement;
+      this.#release(bus,bus.boundary,true);
+    } else if (bus?.next) {
+      if (bus.nextChannels) {
+        bus.channels.forEach((channel, i) => {
+          if (channel !== bus.nextChannels[i]) channel.dispose();
+        });
+        bus.channels = bus.nextChannels;
+        bus.nextChannels = null;
+      }
+      for (const v of bus.voices) if (v && !bus.next.includes(v)) v.stop(bus.boundary + fade);
+      bus.voices = bus.next;
+      bus.next = null;
+    }
   }
   stop(panic) {
     const bus = this.live;
@@ -264,15 +410,19 @@ export class Mixer {
     }
     if (!bus) return end;
     this.live = null;
+    this.#cancel(bus);
     bus.mix.gain.setValueAtTime(bus.mix.gain.value, this.time);
     bus.mix.gain.linearRampToValueAtTime(0,end);
+    this.#release(bus,end,panic);
+    return end;
+  }
+  #release(bus,end,immediate) {
     for (const v of new Set([...bus.voices,...(bus.next ?? [])])) v?.stop(end);
     const disconnect = () => {
       bus.mix.disconnect();
-      bus.teardown.forEach(release => release());
+      bus.channels.forEach(channel => channel.dispose());
     };
-    if (panic) disconnect();
+    if (immediate) disconnect();
     else setTimeout(disconnect,80);
-    return end;
   }
 }

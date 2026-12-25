@@ -32,13 +32,59 @@ def _check(condition):
         raise ValueError("Invalid Live bank.")
 
 
-def _validate_clip(info, track):
-    _check(isinstance(info, dict) and info.keys() == {"label", "peaks", "sha256", "startBar"})
-    label, peaks, start = info["label"], info["peaks"], info["startBar"]
-    _check(isinstance(label, str) and label.isprintable() and label.strip() and len(label) <= 64)
-    _check(type(start) is int and 0 <= start <= track["loopBars"] - BARS)
+def _label(value):
+    return isinstance(value, str) and value.isprintable() and value.strip() and len(value) <= 64
+
+
+def _validate_clip(info, field):
+    _check(isinstance(info, dict) and info.keys() == {"label", "peaks", "sha256", field})
+    _check(_label(info["label"]))
+    _check(isinstance(info["sha256"], str) and re.fullmatch("[0-9a-f]{64}", info["sha256"]))
+    peaks = info["peaks"]
     _check(isinstance(peaks, list) and len(peaks) == 96)
     _check(all(type(value) in (float, int) and 0 <= value <= 1 for value in peaks))
+
+
+def _matrix(project, data):
+    """Eight stable mixer columns. A repeated slot reuses one decoded loop."""
+    _check(data.keys() == {"version", "arrangement", "clips", "scenes", "locked", "macros"})
+    scenes, locked, macros = data["scenes"], data["locked"], data["macros"]
+    _check(len(project["tracks"]) == 8 and isinstance(scenes, list) and 1 <= len(scenes) <= 5)
+    _check(isinstance(locked, list) and len(locked) == 8 and all(type(v) is bool for v in locked))
+    _check(isinstance(macros, list) and len(macros) == 8)
+    _check(all(isinstance(v, str) and re.fullmatch("[a-zA-Z]{1,24}", v) for v in macros))
+    keys = set()
+    for scene in scenes:
+        _check(isinstance(scene, dict) and scene.keys() == {"name", "slots"} and _label(scene["name"]))
+        _check(isinstance(scene["slots"], list) and len(scene["slots"]) == 8)
+        for column, slot in enumerate(scene["slots"]):
+            _check(type(slot) is int and 100 <= slot < 140 and (slot - 100) % 8 == column)
+            keys.add(f"neb{slot}")
+    clips = data["clips"]
+    _check(isinstance(clips, dict) and clips.keys() == keys)
+    frames = round(BARS * 240 * RATE / project["bpm"])
+    _check(frames <= RATE * 20)
+    for clip in clips.values():
+        _validate_clip(clip, "gainDb")
+        _check(type(clip["gainDb"]) in (int, float) and -60 <= clip["gainDb"] <= 6)
+        clip.update(bars=BARS, duration=frames / RATE)
+    return dict(projectId=project["id"], revision=project["revision"], title=project["title"],
+                version=2, bpm=project["bpm"], bars=BARS, clips=clips, scenes=scenes,
+                locked=locked, macros=macros)
+
+
+def read_clip(projects, project, key, digest):
+    """Only serve a slot that still belongs to the validated scene manifest."""
+    bank = read(projects, project)
+    _check(bank and bank.get("version") == 2 and key in bank["clips"])
+    _check(bank["clips"][key]["sha256"] == digest)
+    path = Path("live") / project["id"] / f"{key}.flac"
+    try:
+        raw = read_bytes(projects, path, MAX_CLIP)
+    except OSError as error:
+        raise ValueError("Missing Live clip.") from error
+    _validate_flac(raw, digest, round(BARS * 240 * RATE / project["bpm"]))
+    return raw
 
 
 def _validate_flac(raw, digest, frames):
@@ -57,12 +103,14 @@ def _load(projects, project, directory):
     except FileNotFoundError:
         return None
     data = json.loads(raw)
-    _check(isinstance(data, dict) and data.keys() == {"version", "arrangement", "clips"})
-    _check(type(data["version"]) is int and data["version"] == 1)
+    _check(isinstance(data, dict) and {"version", "arrangement", "clips"} <= data.keys())
+    _check(type(data["version"]) is int and data["version"] in (1, 2))
     _check(isinstance(data["arrangement"], str) and re.fullmatch("[0-9a-f]{64}", data["arrangement"]))
     if data["arrangement"] != fingerprint(project):
         return None
-    _check(len(project["tracks"]) == 10)
+    if data["version"] == 2:
+        return _matrix(project, data)
+    _check(len(data) == 3 and len(project["tracks"]) == 10)
     clips = data["clips"]
     _check(isinstance(clips, dict) and clips.keys() == SLOTS.keys())
     frames = round(BARS * 240 * RATE / project["bpm"])
@@ -70,7 +118,9 @@ def _load(projects, project, directory):
     result = {}
     for key, index in SLOTS.items():
         track, info = project["tracks"][index], clips[key]
-        _validate_clip(info, track)
+        _validate_clip(info, "startBar")
+        start = info["startBar"]
+        _check(type(start) is int and 0 <= start <= track["loopBars"] - BARS)
         # No path from the bank manifest is ever opened.
         audio = read_bytes(projects, directory / f"{key}.flac", min(MAX_CLIP, remaining))
         remaining -= len(audio)

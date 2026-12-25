@@ -12,7 +12,7 @@ export function createPerformance(root, {project, audio}, createGame, data, list
   let frame, request = 0, preparing = false, capturing = false, finalising = false;
   let takeStart = 0, flash = '', expires = 0, outputPeak = 0;
   const game = createGame(root, project, data, audio, {
-    action, show, sync,
+    action, show, sync, start,
     rearm: (...args) => connection.rearm(...args),
     onLimit: () => finishTake(mixer.time),
     onEnded: end => stop(false, end),
@@ -85,7 +85,7 @@ export function createPerformance(root, {project, audio}, createGame, data, list
     if (session.playing) frame = requestAnimationFrame(paint);
   }
 
-  async function start(withTake) {
+  async function start(withTake = false) {
     if (preparing || session.silent) return;
     const wasPlaying = session.playing;
     const id = ++request;
@@ -143,6 +143,7 @@ export function createPerformance(root, {project, audio}, createGame, data, list
     request++;
     preparing = false;
     cancelAnimationFrame(frame);
+    connection.cancelTaps();
     game.stop(panic, endedAt !== undefined);
     const end = mixer.stop(panic);
     finishTake(endedAt ?? end);
@@ -152,10 +153,11 @@ export function createPerformance(root, {project, audio}, createGame, data, list
 
   function action(kind,i,key,value,fromMidi = false) {
     if (disposed) return;
+    if (kind === 'scene' && !fromMidi) connection.clearSceneTap();
     switch (kind) {
       case 'transport':
         if (session.playing || preparing) stop(false);
-        else start(false);
+        else start();
         break;
       case 'take':
         if (capturing) finishTake(mixer.time);
@@ -187,6 +189,7 @@ export function createPerformance(root, {project, audio}, createGame, data, list
   $('record').onclick = () => action('take');
   $('panic').onclick = () => {
     if (session.silent) {
+      connection.cancelTaps();
       expires = 0;
       session.silent = false;
       sync();

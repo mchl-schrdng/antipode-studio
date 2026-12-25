@@ -44,8 +44,8 @@ STATIC = {
     "/live/live.css": ("live/live.css", "text/css"),
     **{f"/live/{name}": (f"live/{name}", "text/javascript") for name in (
         "studio.mjs", "session.mjs", "arrangement.mjs", "surface.mjs", "scenes.mjs", "audio.mjs",
-        "take.js", "tap.js", "library.mjs", "midi.mjs", "connection.mjs",
-        "song.mjs", "song-surface.mjs", "song-audio.mjs", "set.mjs", "performance.mjs", "groups.mjs",
+        "take.js", "tap.js", "library.mjs", "midi.mjs", "connection.mjs", "macros.mjs",
+        "song.mjs", "song-surface.mjs", "song-audio.mjs", "strip.mjs", "set.mjs", "performance.mjs", "groups.mjs",
     )},
     "/app.js": ("app.js", "text/javascript"),
     "/library.js": ("library.js", "text/javascript"),
@@ -60,6 +60,11 @@ STATIC = {
     "/source-view.css": ("source-view.css", "text/css"),
     "/pitch.js": ("pitch.js", "text/javascript"),
     "/texture.js": ("texture.js", "text/javascript"),
+    "/spectre.js": ("spectre.js", "text/javascript"),
+    "/warp.js": ("warp.js", "text/javascript"),
+    "/morph.js": ("morph.js", "text/javascript"),
+    "/rift.js": ("rift.js", "text/javascript"),
+    "/gong.js": ("gong.js", "text/javascript"),
     "/grains.js": ("grains.js", "text/javascript"),
     "/assets/mark.svg": ("assets/mark.svg", "image/svg+xml"),
     "/assets/space-grotesk-latin.woff2": ("assets/space-grotesk-latin.woff2", "font/woff2"),
@@ -254,7 +259,7 @@ def list_projects():
             info = path.lstat()
             modified = info.st_mtime_ns
             project = _project_summary(path, info.st_ino, modified)
-        except (ValueError, FileNotFoundError):
+        except (ValueError, OSError):
             continue
         summaries.append((modified, project))
     return [project for _, project in sorted(summaries, key=lambda entry: entry[0], reverse=True)]
@@ -262,10 +267,13 @@ def list_projects():
 
 def read_project(identifier):
     path = projects_dir() / f"{_id(identifier)}.json"
-    if path.is_symlink() or not path.is_file():
-        raise FileNotFoundError("Project not found.")
-    with path.open("rb") as file:
-        raw = file.read(MAX_PROJECT_BYTES + 1)
+    try:
+        with sound_trace.open_regular(path.parent.resolve(), path.name) as file:
+            raw = file.read(MAX_PROJECT_BYTES + 1)
+    except (OSError, ValueError) as error:
+        if path.is_symlink() or not path.is_file():
+            raise FileNotFoundError("Project not found.") from error
+        raise
     _check(len(raw) <= MAX_PROJECT_BYTES, "The project exceeds 1 MiB.")
     try:
         project = json.loads(raw)
@@ -432,19 +440,19 @@ def _read_sidecar(base, path):
 
 def _void_curves(root, path):
     data = _read_sidecar(root, path)
-    _fields(data, "duration lanes", "VOID automation")
-    _range(data["duration"], .01, 300, "VOID source duration")
+    _fields(data, "duration lanes", "source automation")
+    _range(data["duration"], .01, 300, "Source duration")
     lanes = data["lanes"]
     _check(isinstance(lanes, dict) and lanes and lanes.keys() <= VOID_CURVE_RANGES.keys(),
-           "Invalid VOID source parameters.")
+           "Invalid source parameters.")
     for name, points in lanes.items():
-        _check(isinstance(points, list) and 1 <= len(points) <= 128, "Invalid VOID automation points.")
+        _check(isinstance(points, list) and 1 <= len(points) <= 128, "Invalid source automation points.")
         previous = -1
         for point in points:
-            _fields(point, "at value", "the VOID source point")
+            _fields(point, "at value", "the source point")
             _range(point["at"], 0, data["duration"], "Source position")
             _range(point["value"], *VOID_CURVE_RANGES[name], name)
-            _check(point["at"] > previous, "VOID automation points must have increasing positions.")
+            _check(point["at"] > previous, "Source automation points must have increasing positions.")
             previous = point["at"]
     return data
 
@@ -506,8 +514,7 @@ def _unique_audio_name(stem):
         candidate = f"{base}.wav" if index == 1 else f"{base}-{index}.wav"
         wav_path = root / candidate
         json_path = wav_path.with_suffix(".json")
-        score_path = wav_path.with_suffix(".score.json")
-        if not wav_path.exists() and not json_path.exists() and not score_path.exists():
+        if not wav_path.exists() and not json_path.exists():
             return candidate
     raise ValueError("No available filename in the sound library.")
 
@@ -686,6 +693,13 @@ class StudioHandler(BaseHTTPRequestHandler):
             query = parse_qs(target.query).get("project", [])
             _check(len(query) == 1, "Specify exactly one project.")
             self._json(200, live_bank.read(projects_dir(), read_project(query[0])))
+        elif path == "/api/live-clip":
+            query = parse_qs(target.query, keep_blank_values=True)
+            _check(query.keys() == {"project", "clip", "sha256"} and all(len(v) == 1 for v in query.values()),
+                   "Specify exactly one Live clip.")
+            project = read_project(query["project"][0])
+            audio = live_bank.read_clip(projects_dir(), project, query["clip"][0], query["sha256"][0])
+            self._send(200, audio, "audio/flac")
         elif path == "/api/projects":
             self._json(200, {"projects": list_projects()})
         elif path.startswith("/api/projects/"):
@@ -792,6 +806,7 @@ def main():
             pass
         finally:
             live_midi.close()
+            WIIM.close()
 
 
 def _studio_running(port):

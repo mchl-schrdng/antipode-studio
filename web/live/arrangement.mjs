@@ -1,5 +1,5 @@
 import {barSeconds, renderLiveRegion} from '../audio.js';
-import {scenes as pilot, sourceId} from './session.mjs';
+import {assignableEffects, scenes as pilot, sourceId} from './session.mjs';
 
 export const shortName = name => name.replace(/^\s*\d+[ ._-]+/, '').split(/\s+[—–-]\s+/)[0].trim() || name;
 const overlaps = (a, b) => a.start < b.end && b.start < a.end;
@@ -14,6 +14,23 @@ export function preparedLabels(clips) {
     names: labels.map(titles => [...new Set(titles.map(shortName))].join(' / ')),
     sources: labels.map(titles => titles.join(' / ')),
   };
+}
+
+// Prepared banks may use any Mix assignment, including secondary controls.
+export function prepareMatrix(bank, project) {
+  const sources = project.tracks.map(track => track.name);
+  const names = sources.map(shortName);
+  const gestures = bank.macros.map(key => {
+    if (key === 'gesture') return 'Dub';
+    const effect = assignableEffects.find(fx => fx.key === key);
+    if (!effect || ['filter','space','dub'].includes(key)) throw Error('Invalid Live macro.');
+    return effect.label;
+  });
+  const scenes = bank.scenes.map(({name, slots}, i) => {
+    slots.forEach((slot, column) => { bank.clips[sourceId(slot)].title = names[column]; });
+    return {name, slots, key:pilot[i].key};
+  });
+  return {...bank, automatic:true, scenes, gestures, names, sources, previews:scenes[0].slots};
 }
 
 // A fixed column for each family throughout the set. Prefer the same name,

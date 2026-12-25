@@ -10,7 +10,6 @@
   color-scheme: dark;
   --background: #090a09;
   --panel: #131413;
-  --panel-elev: #1a1b1a;
   --inset: #0d0e0d;
   --line: #ffffff20;
   --line-soft: #ffffff10;
@@ -190,9 +189,11 @@ select {
 body.in-live { overflow: hidden; }
 #live-mode { position: fixed; inset: 0; z-index: 1000; overflow: auto; overscroll-behavior: contain; background: #0e100f; }
 #live-mode:has(#live-loading) { background: transparent; }
-#live-loading { background: #0e100fef; animation: show-loader 150ms 130ms backwards; }
+#live-loading {
+  display: flex; justify-content: center; align-items: center; height: 100%; gap: 16px;
+  background: #0e100fef; animation: show-loader 150ms 130ms backwards;
+}
 @keyframes show-loader { from { opacity: 0; } }
-#live-loading { display: flex; justify-content: center; align-items: center; height: 100%; gap: 16px; }
 #project-picker { max-width: 220px; }
 button.primary {
   border-color: #ff6854;
@@ -536,7 +537,7 @@ button.primary:not(:disabled):hover {
   position: absolute; left: 3px; display: block; pointer-events: none; z-index: 1;
 }
 .overview #ruler { overflow: clip; }
-.ruler-cell:focus-visible, button.clip:focus-visible, .lane-label:focus-visible {
+.ruler-cell:focus-visible, button.clip:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   z-index: 2;
@@ -1344,13 +1345,6 @@ button.clip.is-focused:not(:focus-visible) {
   line-height: 1.4;
 }
 .preset-desc:empty { display: none; }
-.preset-desc code {
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: #ffffff10;
-  color: var(--accent-bright);
-  font: 10px/1.2 var(--mono);
-}
 .layer-fields {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1376,7 +1370,7 @@ dialog {
   padding: 18px;
   box-shadow: 0 28px 90px #000c;
 }
-dialog::backdrop { background: #050605cc; backdrop-filter: blur(5px); }
+dialog::backdrop { background: rgba(6, 4, 4, 0.72); backdrop-filter: blur(5px); }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .dialog-heading button { font-size: 19px; line-height: 1; min-width: 32px; padding: 4px; }
 #library-search, #recipe-json { width: 100%; }
@@ -1396,7 +1390,7 @@ button.sound-row {
 .sound-title { font-size: 13px; font-weight: 500; }
 .sound-path, .sound-kind { color: var(--muted); font: 10px/1.3 var(--mono); }
 .sound-kind { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-button.sound-row[aria-pressed="true"], button.sound-row.is-selected {
+button.sound-row[aria-pressed="true"] {
   background: #2b1412; box-shadow: inset 2px 0 var(--accent);
 }
 .library-empty { color: var(--muted); font-size: 13px; padding: 12px; }
@@ -1480,21 +1474,14 @@ button.primary:not(:disabled):hover {
   50% { box-shadow: 0 0 0 4px #eb362022, 0 4px 18px #eb362066; }
 }
 
-.inspector-pane:not([hidden]), .recipe-pane:not([hidden]) {
+.recipe-pane:not([hidden]) {
   animation: panelReveal 170ms var(--ease) both;
 }
 dialog[open] {
   animation: dialogPop 180ms var(--ease) both;
 }
-dialog::backdrop {
-  background: rgba(6, 4, 4, 0.72);
-  backdrop-filter: blur(5px);
-}
 #play[aria-pressed="true"] {
   animation: vermilionPulse 1.8s ease-in-out infinite;
-}
-.playhead {
-  box-shadow: 0 0 10px #eb3620bb;
 }
 .template-card {
   transition: transform 150ms var(--ease), border-color 150ms var(--ease), background-color 150ms var(--ease), box-shadow 150ms var(--ease);

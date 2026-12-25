@@ -1,8 +1,9 @@
-"""Opt-in, read-only Launch Control XL 3 input for a local Studio tab.
+"""Opt-in Launch Control XL 3 support for a local Studio tab.
 
 The HTTP server owns the lease. Only a short-lived, isolated Python process
 loads CoreMIDI, so a native failure cannot interrupt playback or the recorder.
-The child receives no session token, opens no outputs and never logs packets.
+The child receives no session token and never logs packets. Only an explicit
+DAW connection sends the temporary mode handshake and Focus cues on the paired port.
 """
 
 from collections import deque
@@ -17,6 +18,17 @@ import subprocess
 import sys
 from threading import Condition, Thread
 from time import monotonic
+
+# XL 3 DAW Mixer, bottom row 2–7. Keep the existing cloudLed/cloudFocus
+# handshake for older tabs. The client can only toggle the full set.
+_FOCUS_LEDS = (
+    (30, 21),  # Morph · green
+    (31, 5),   # Rift · red
+    (32, 13),  # Gong · yellow
+    (33, 49),  # Cloud · violet
+    (34, 9),   # Spectre · orange
+    (35, 41),  # Warp · blue
+)
 
 
 def _error(code):
@@ -34,15 +46,21 @@ def _valid(data):
     if not isinstance(data, dict):
         return False
     action = data.get("action")
+    if "daw" in data and data["daw"] is not True:
+        return False
     if action == "scan":
-        return data.keys() == {"action"}
+        return data.keys() in ({"action"}, {"action", "daw"})
     if action == "connect":
-        return (data.keys() in ({"action", "id"}, {"action", "id", "navigation"})
+        if "daw" in data and not data.get("navigation"):
+            return False
+        return (data.keys() - {"daw"} in ({"action", "id"}, {"action", "id", "navigation"})
                 and isinstance(data.get("navigation", False), bool)
                 and isinstance(data["id"], str)
                 and re.fullmatch(r"-?[0-9]{1,10}", data["id"]) is not None)
     if action in ("poll", "disconnect"):
-        return (data.keys() == {"action", "token"} and isinstance(data["token"], str)
+        if "cloudFocus" in data and (action != "poll" or not isinstance(data["cloudFocus"], bool)):
+            return False
+        return (data.keys() - {"cloudFocus"} == {"action", "token"} and isinstance(data["token"], str)
                 and data["token"].isascii() and 0 < len(data["token"]) <= 64)
     return False
 
@@ -98,11 +116,13 @@ class MidiBridge:
         self._ttl = ttl
         self._lock = Condition()
         self._token = self._worker = None
+        self._daw = False
         self._deadline = 0
 
     def _release(self):
         worker, self._worker = self._worker, None
         self._token = None
+        self._daw = False
         self._lock.notify_all()
         if worker:
             worker.close()
@@ -137,16 +157,25 @@ class MidiBridge:
                         self._release()
                         return reply
                     self._token = secrets.token_urlsafe(24)
+                    self._daw = data.get("daw", False)
                     self._deadline = monotonic() + self._ttl
                     Thread(target=self._watch, args=(self._token,), daemon=True).start()
-                    return {"token": self._token}
+                    result = {"token": self._token}
+                    if self._daw:
+                        result["cloudLed"] = True
+                    return result
 
                 if not self._token or not secrets.compare_digest(self._token, data["token"]):
                     return _error("lost")
                 if action == "disconnect":
                     self._release()
                     return {"ok": True}
-                reply = self._worker.request({"action": "poll"}, timeout=1)
+                command = {"action": "poll"}
+                if "cloudFocus" in data:
+                    if not self._daw:
+                        return _error("invalid")
+                    command["cloudFocus"] = data["cloudFocus"]
+                reply = self._worker.request(command, timeout=1)
                 if "error" in reply:
                     self._release()
                 else:
@@ -165,12 +194,12 @@ close = _bridge.close
 # This section runs in the isolated process. MIDIServices.h packs the list
 # header on four bytes. MIDIPacketNext aligns only on ARM. CoreMIDI expands
 # running status and delivers complete messages except for SysEx packets.
-_CONTROLS = re.compile(rb"\xbf[\x00-\x7f]{2}")
+_CONTROLS = re.compile(rb"[\xb0\xb6\xbf][\x00-\x7f]{2}")
 _NAVIGATION = (65, 102, 103, 106, 107)  # Solo/Arm, Track and Page in standalone mode 16.
 _ARM = platform.machine().lower().startswith(("arm", "aarch"))
 
 
-def _controls(address, arm=_ARM, *, navigation=False):
+def _controls(address, arm=_ARM, *, navigation=False, daw=False):
     count = C.c_uint32.from_address(address).value
     packet = address + 4
     for _ in range(count):
@@ -178,9 +207,15 @@ def _controls(address, arm=_ARM, *, navigation=False):
         data = C.string_at(packet + 10, size)
         if data and data[0] >= 0x80 and data[0] != 0xF0:
             for match in _CONTROLS.finditer(data):
-                cc = match[0][1]
-                if 5 <= cc <= 52 or (navigation and cc in _NAVIGATION):
-                    yield list(match[0])
+                status, cc, value = match[0]
+                if daw and status == 0xb6 and cc == 30:
+                    yield [status, cc, value]
+                    continue
+                # DAW buttons use channel 1, continuous controls still use 16.
+                # Normalize only the allowed controls for the existing mapper.
+                expected = 0xb0 if daw and cc >= 37 else 0xbf
+                if status == expected and (5 <= cc <= 52 or (navigation and cc in _NAVIGATION)):
+                    yield [0xbf, cc, value]
         packet += 10 + size
         if arm:
             packet = (packet + 3) & ~3
@@ -189,8 +224,10 @@ def _controls(address, arm=_ARM, *, navigation=False):
 class _Inbox:
     """Never replay a partial burst, which could lose a button release."""
 
-    def __init__(self, *, navigation=False):
+    def __init__(self, *, navigation=False, daw=False):
         self.navigation = navigation
+        self.daw = daw
+        self.mode = None
         self.ready = Condition()
         self.events = deque(maxlen=1024)
         self.overflow = False
@@ -200,7 +237,11 @@ class _Inbox:
             if self.overflow:
                 return
             try:
-                for event in _controls(packets, navigation=self.navigation):
+                for event in _controls(packets, navigation=self.navigation, daw=self.daw):
+                    if event[0] == 0xb6:
+                        self.mode = event[2]
+                        self.ready.notify()
+                        continue
                     if len(self.events) == self.events.maxlen:
                         self.overflow = True
                         break
@@ -211,9 +252,15 @@ class _Inbox:
             if self.events or self.overflow:
                 self.ready.notify()
 
+    def mixer_ready(self):
+        with self.ready:
+            return self.ready.wait_for(lambda: self.mode == 1, timeout=1)
+
     def poll(self):
         with self.ready:
             self.ready.wait_for(lambda: self.events or self.overflow, timeout=.2)
+            if self.daw and self.mode != 1:
+                return _error("lost")
             if self.overflow:
                 return _error("overflow")
             events = list(self.events)
@@ -237,7 +284,10 @@ def _signature(function, result, *args):
 
 
 class _CoreMIDI:
-    """MIDI 1.0 callback ABI. No outgoing port or SysEx support."""
+    """MIDI 1.0 callback ABI. No arbitrary output or SysEx support."""
+
+    output = None
+    _focused = None
 
     def __init__(self):
         midi = self.midi = _framework("CoreMIDI")
@@ -250,6 +300,14 @@ class _CoreMIDI:
         _signature(midi.MIDIClientCreate, status, pointer, pointer, pointer, C.POINTER(ref))
         _signature(midi.MIDIGetNumberOfSources, C.c_ulong)
         _signature(midi.MIDIGetSource, ref, C.c_ulong)
+        _signature(midi.MIDIGetNumberOfDestinations, C.c_ulong)
+        _signature(midi.MIDIGetDestination, ref, C.c_ulong)
+        _signature(midi.MIDIEndpointGetEntity, status, ref, C.POINTER(ref))
+        _signature(midi.MIDIOutputPortCreate, status, ref, pointer, C.POINTER(ref))
+        _signature(midi.MIDISend, status, ref, ref, pointer)
+        _signature(midi.MIDIPacketListInit, pointer, pointer)
+        _signature(midi.MIDIPacketListAdd, pointer, pointer, C.c_ulong, pointer,
+                   C.c_uint64, C.c_ulong, C.c_char_p)
         _signature(midi.MIDIObjectGetIntegerProperty, status, ref, pointer, C.POINTER(C.c_int32))
         _signature(midi.MIDIObjectGetStringProperty, status, ref, pointer, C.POINTER(pointer))
         _signature(midi.MIDIInputPortCreate, status, ref, pointer, self.read_proc, pointer, C.POINTER(ref))
@@ -293,6 +351,63 @@ class _CoreMIDI:
             if uid is not None and _is_main_input(f"{display} {name} {model}"):
                 yield str(uid), display or f"{model} {name}".strip(), source
 
+    def _daw_entity(self, endpoint):
+        """A DAW endpoint on a Launch Control XL 3, never a DIN or main port."""
+        if not endpoint or self._integer(endpoint, "Offline"):
+            return None
+        model = self._string(endpoint, "Model")
+        name = self._string(endpoint, "Name")
+        if not _is_main_input(model) or not re.fullmatch(r"DAW (?:In|Out)", name, re.I):
+            return None
+        entity = C.c_uint32()
+        if not self.midi.MIDIEndpointGetEntity(endpoint, C.byref(entity)) and entity.value:
+            return entity.value
+        return None
+
+    def daw_ports(self):
+        # Pair by CoreMIDI entity rather than a label shared by several devices.
+        outputs = {}
+        for i in range(self.midi.MIDIGetNumberOfDestinations()):
+            dest = self.midi.MIDIGetDestination(i)
+            entity = self._daw_entity(dest)
+            if entity:
+                outputs[entity] = dest
+        for i in range(self.midi.MIDIGetNumberOfSources()):
+            source = self.midi.MIDIGetSource(i)
+            dest = outputs.get(self._daw_entity(source))
+            if dest:
+                uid = self._integer(source, "UniqueID")
+                if uid is not None:
+                    yield str(uid), self._string(source, "DisplayName"), source, dest
+
+    def _send_daw(self, message):
+        packet = C.create_string_buffer(512)
+        head = self.midi.MIDIPacketListInit(packet)
+        if not self.midi.MIDIPacketListAdd(packet, len(packet), head, 0, len(message), message):
+            raise OSError("Could not build a DAW command.")
+        if self.midi.MIDISend(self.output, self.destination, packet):
+            raise OSError("Could not send a DAW command.")
+
+    def enter_daw(self, destination):
+        # Novation XL 3 programmer's DAW mode, USB DAW interface only.
+        # These are mode commands, never a write to a Custom Mode slot.
+        port = C.c_uint32()
+        if self.midi.MIDIOutputPortCreate(self.client, self.label, C.byref(port)):
+            raise OSError("Could not open the controller mode port.")
+        self.output, self.destination = port, destination
+        self._send_daw(bytes((159, 12, 127)))  # Enable DAW.
+        self._send_daw(bytes((182, 30, 1)))    # Select DAW Mixer.
+
+    def focus_leds(self, focused):
+        if not self.output or self._focused is focused:
+            return
+        self._focused = focused
+        for cc, colour in _FOCUS_LEDS:
+            try:
+                self._send_daw(bytes((176, cc, colour if focused else 0)))
+            except OSError:
+                pass  # An LED failure must not block the others or stop input.
+
     def open(self, source, callback):
         # Keep a strong reference through MIDIPortDispose.
         self.callback = self.read_proc(callback)
@@ -305,6 +420,15 @@ class _CoreMIDI:
         return not self._integer(source, "Offline") and self._integer(source, "UniqueID") == int(uid)
 
     def close(self):
+        if self.output:
+            if self._focused:
+                self.focus_leds(False)
+            try:
+                self._send_daw(bytes((159, 12, 0)))  # Return to standalone on EOF or lease expiry.
+            except OSError:
+                pass  # The device may already be unplugged.
+            self.midi.MIDIPortDispose(self.output)
+            self.output = None
         if self.port:
             self.midi.MIDIPortDispose(self.port)
         self.cf.CFRelease(self.label)
@@ -313,24 +437,44 @@ class _CoreMIDI:
 
 def _serve(midi, requests):
     command = json.loads(next(requests))
+    daw = command.get("daw", False)
     if command["action"] == "scan":
-        yield {"devices": [{"id": uid, "name": label} for uid, label, _ in midi.sources()]}
+        devices = [{"id": uid, "name": label} for uid, label, _ in midi.sources()]
+        if daw:
+            devices.extend({"id": uid, "name": label + " · Hold to lock", "daw": True}
+                           for uid, label, _, _ in midi.daw_ports())
+        yield {"devices": devices}
         return
     uid = command["id"]
-    source = next((ref for key, _, ref in midi.sources() if key == uid), None)
+    if daw:
+        source, destination = next(((src, dst) for key, _, src, dst in midi.daw_ports()
+                                    if key == uid), (None, None))
+    else:
+        source = next((ref for key, _, ref in midi.sources() if key == uid), None)
     if not source:
         yield _error("lost")
         return
-    inbox = _Inbox(navigation=command.get("navigation", False))
+    inbox = _Inbox(navigation=command.get("navigation", False), daw=daw)
     midi.open(source, inbox.receive)
+    if daw:
+        midi.enter_daw(destination)
+        if not inbox.mixer_ready():
+            yield _error("lost")
+            return
+        midi.focus_leds(False)  # Only after the Mixer acknowledgement.
     yield {"ok": True}
     check_at = 0
-    for _ in requests:
+    for request in requests:
         if monotonic() >= check_at:
             if not midi.online(source, uid):
                 yield _error("lost")
                 return
             check_at = monotonic() + .25
+        if daw and inbox.mode == 1:
+            # Keep the existing boolean wire format for open Studio tabs.
+            focused = json.loads(request).get("cloudFocus")
+            if isinstance(focused, bool):
+                midi.focus_leds(focused)
         yield inbox.poll()
 
 

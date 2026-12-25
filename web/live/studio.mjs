@@ -1,10 +1,10 @@
-import {arrange, preparedLabels} from './arrangement.mjs';
+import {arrange, preparedLabels, prepareMatrix} from './arrangement.mjs';
 import {createScenes} from './scenes.mjs';
 import {createSong} from './song.mjs';
 import {createPerformance} from './performance.mjs';
 import {decodeClips} from './audio.mjs';
 import {setupConnection} from './connection.mjs';
-import {icon} from './surface.mjs';
+import {icon, setupCamera} from './surface.mjs';
 
 async function load(url, signal) {
   const response = await fetch(url, {signal});
@@ -68,6 +68,18 @@ async function prepare({project, sources}, signal, progress) {
       throw Error('The project has changed. Reload the latest version before playing.');
     }
     progress('Decoding loops…');
+    if (bank.version === 2) {
+      const matrix = prepareMatrix(bank, project);
+      const total = Object.keys(bank.clips).length;
+      let done = 0;
+      await decodeClips(matrix, signal, async (clip, sha256) => {
+        const query = new URLSearchParams({project:project.id, clip, sha256});
+        const bytes = await (await load('/api/live-clip?' + query, signal)).arrayBuffer();
+        progress('Preparing loops · ' + (++done) + ' / ' + total);
+        return bytes;
+      });
+      return matrix;
+    }
     await decodeClips(bank, signal);
     return {...bank, ...preparedLabels(bank.clips)};
   }
@@ -121,6 +133,7 @@ async function mount(options, mode, listening) {
     active.disabled = true;
     other.setAttribute('aria-pressed','false');
     performance = createPerformance(root, options, song ? createSong : createScenes, bank, listening);
+    setupCamera(root, signal);
     navigation.show(true);
     root.getElementById('console').focus({preventScroll:true});
     return await new Promise(resolve => {

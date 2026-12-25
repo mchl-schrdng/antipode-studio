@@ -1,5 +1,5 @@
-// Launch Control XL 3, standalone preset 16. User Guide v2, appendix p. 88.
-// Only the primary input is used. No DAW mode, outgoing MIDI or SysEx.
+// The Mac bridge maps the optional DAW input to the same CCs as preset 16.
+// Web MIDI uses the primary input only.
 const rows = ['level', 'filter', 'space', 'gesture'];
 const transport = ['transport', 'take', 'panic'];
 const shortcuts = {
@@ -54,12 +54,15 @@ export class LaunchControl {
   #ranges = new Map();
   #pickup = null;
   #monitor = false;
-  #toggle = false;
+  #buttonMode = 'press';
 
-  constructor({read, action, navigation, status = () => {}, report = () => {}},
+  constructor({read, action, navigation, beforeInput, channelButton, cloudFocus, status = () => {}, report = () => {}},
               {navigator = globalThis.navigator, fetch = globalThis.fetch} = {}) {
     this.read = read;
+    this.beforeInput = beforeInput;
     this.action = action;
+    this.channelButton = channelButton;
+    this.cloudFocus = cloudFocus;
     this.navigation = navigation;
     this.status = status;
     this.report = report;
@@ -69,10 +72,13 @@ export class LaunchControl {
 
   get connected() {return !!this.#link?.ready;}
   get webAvailable() {return typeof this.navigator?.requestMIDIAccess === 'function';}
-  get toggle() {return this.#toggle;}
-  set toggle(value) {
-    if (this.#toggle === !!value) return;
-    this.#toggle = !!value;
+  // The DAW layer always sends releases. Keep the saved preset mode intact.
+  get buttonMode() {return this.#link?.daw ? 'press' : this.#buttonMode;}
+  get toggle() {return this.buttonMode === 'toggle';}
+  set toggle(value) {this.buttonMode = value ? 'toggle' : 'press';}
+  set buttonMode(mode) {
+    if (mode === this.#buttonMode || !['press', 'toggle', 'mixed'].includes(mode)) return;
+    this.#buttonMode = mode;
     this.#buttons.clear();
   }
   get monitor() {return this.#monitor;}
@@ -85,11 +91,11 @@ export class LaunchControl {
   }
 
   #notify(message = '') {
-    const {name = '', source = ''} = this.#link || {};
-    this.status({connected:this.connected, name, source, message, pickup:this.#pickup});
+    const {name = '', source = '', daw = false} = this.#link || {};
+    this.status({connected:this.connected, name, source, daw, message, pickup:this.#pickup});
   }
 
-  async scan(source = 'mac') {
+  async scan(source = 'mac', {daw = false} = {}) {
     if (this.#link) throw new Error('Disconnect the controller before scanning again.');
     const scan = ++this.#scan;
     this.#ports.clear();
@@ -103,11 +109,13 @@ export class LaunchControl {
         throw new Error('Web MIDI access denied. Check your browser permissions.');
       }
     } else {
-      ({devices} = await this.post('scan'));
+      const result = await this.post('scan', daw ? {daw:true} : {});
+      devices = result.devices.filter(d => !d.daw);
+      if (daw) devices.push(...result.devices.filter(d => d.daw === true));
     }
     if (scan !== this.#scan) return [];
     for (const device of devices) this.#ports.set(device.id, {source, device});
-    return devices.map(({id,name}) => ({id,name}));
+    return devices.map(({id,name,daw}) => daw && source === 'mac' ? {id,name,daw:true} : {id,name});
   }
 
   async connect(id) {
@@ -115,7 +123,7 @@ export class LaunchControl {
     const port = this.#ports.get(id);
     if (!port) throw new Error('Scan for and select a Launch Control XL 3.');
     const {source, device} = port;
-    const link = {source, name:device.name};
+    const link = {source, name:device.name, daw:source === 'mac' && device.daw === true};
     this.#link = link;
     try {
       link.release = await claim(this.navigator?.locks);
@@ -141,9 +149,14 @@ export class LaunchControl {
           }
         };
       } else {
-        const {token} = await this.post('connect', this.navigation ? {id, navigation:true} : {id});
+        const fields = {id};
+        if (this.navigation || link.daw) fields.navigation = true;
+        if (link.daw) fields.daw = true;
+        const {token,cloudLed} = await this.post('connect', fields);
         link.close = () => this.post('disconnect', {token});
-        link.poll = () => this.post('poll', {token});
+        // Use the existing poll so the indicator never competes with MIDI input.
+        const indicator = link.daw && cloudLed === true && this.cloudFocus;
+        link.poll = () => this.post('poll', indicator ? {token,cloudFocus:!!indicator()} : {token});
       }
       if (this.#link !== link) throw new Error('Connection canceled.');
       this.#buttons.clear();
@@ -229,20 +242,24 @@ export class LaunchControl {
     }
     if (cc >= 37) {
       const pressed = raw !== 0;
-      const previous = this.#buttons.get(cc) ?? false;
+      // A latched button can send zero on its first press after connecting.
+      // Track and Page always send a press followed by a release.
+      if (this.#buttons.get(cc) === pressed) return;
       this.#buttons.set(cc, pressed);
-      if (pressed === previous) return;
-      if (shortcut) {
-        if (pressed) this.navigation(...shortcut);
-        return;
-      }
-      if (!pressed && !this.toggle) return;
-      if (cc < 45) this.action('mute', cc - 37);
+      // The gesture handler needs both edges of the buttons directly below the faders.
+      if (cc < 45 && this.channelButton) return this.channelButton(cc - 37, pressed, this.toggle);
+      const toggle = this.toggle || (cc >= 45 && this.buttonMode === 'mixed');
+      const latched = toggle && (!shortcut || shortcut[0] === 'focus');
+      if (!pressed && !latched) return;
+      if (shortcut) this.navigation(...shortcut);
+      else if (cc < 45) this.action('mute', cc - 37);
       else if (cc < 50) this.action('scene', cc - 45);
       else this.action(transport[cc - 50]);
       return;
     }
 
+    // A scheduled scene can change the pickup target before the next paint.
+    this.beforeInput?.();
     const index = (cc - 5) % 8;
     const field = rows[Math.floor((cc - 5) / 8)];
     const previous = this.#last.get(cc);

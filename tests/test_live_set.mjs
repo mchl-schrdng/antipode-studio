@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {Session, loadSettings, saveSettings} from '../web/live/session.mjs';
 import {
-  audible, bankChannels, bindKnob, createSet, dspParams, effects, formatValue,
+  assignableEffects, audible, bankChannels, bindKnob, createSet, dspParams, effects, formatValue,
   loadSet, resetChannel, restoreSet, saveSet,
 } from '../web/live/set.mjs';
 
@@ -36,14 +37,17 @@ test('one to 24 tracks have independent controls across banks, followed by eight
   }
 });
 
-test('Focus has 24 distinct controls, each connected to exactly one rendered parameter', () => {
+test('all 24 Focus controls and five secondary controls have independent DSP parameters', () => {
   const {params} = createSet(song()).tracks[0];
   assert.equal(effects.length, 24);
   assert.equal(new Set(effects.map(e => e.key)).size, 24);
+  assert.deepEqual(effects.slice(-8).map(e => e.key),
+    ['freeze', 'morph', 'rift', 'gong', 'cloud', 'spectre', 'warp', 'resonator']);
+  assert.equal(assignableEffects.length, 29);
   const flatten = ({fx, ...direct}) => ({...direct, ...Object.fromEntries(
     Object.entries(fx).map(([key, value]) => ['fx.' + key, value]))});
   const targets = new Set();
-  for (const {key, initial} of effects) {
+  for (const {key, initial} of assignableEffects) {
     assert.equal(params[key], initial);
     const low = flatten(dspParams({...params, [key]: 0}));
     const high = flatten(dspParams({...params, [key]: 100}));
@@ -54,14 +58,14 @@ test('Focus has 24 distinct controls, each connected to exactly one rendered par
       assert.doesNotMatch(formatValue(key, value), /undefined|NaN/);
     }
   }
-  assert.equal(targets.size, 24);
+  assert.equal(targets.size, assignableEffects.length);
 });
 
 test('live DSP starts transparent, with bounded gain, echo, EQ and grain settings', () => {
   const {params} = createSet(song()).tracks[0];
   const {fx, ...direct} = dspParams(params);
   assert.deepEqual(direct, {level: 1, filter: 20000, highpass: 20, q: -3, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0});
-  for (const key of ['pitch', 'filter', 'delay', 'dub', 'space', 'cloud', 'freeze', 'resonator', 'phaser', 'flanger']) {
+  for (const key of ['pitch', 'filter', 'delay', 'dub', 'space', 'morph', 'rift', 'gong', 'cloud', 'spectre', 'warp', 'freeze', 'resonator', 'phaser', 'flanger']) {
     assert.equal(fx[key], 0);
   }
   assert.equal(fx.feedback, .35);
@@ -75,6 +79,7 @@ test('live DSP starts transparent, with bounded gain, echo, EQ and grain setting
   assert.deepEqual([low.pan, high.pan, low.eqLow, high.eqHigh, high.q], [-1, 1, -12, 12, 9]);
   assert.deepEqual([low.fx.pitch, high.fx.pitch, high.fx.feedback], [-12, 12, .75]);
   assert.deepEqual([low.fx.cloudSize, high.fx.cloudSize, high.fx.cloudDensity], [.015, .5, 48]);
+  assert.deepEqual([high.fx.morph, high.fx.rift, high.fx.gong, high.fx.spectre, high.fx.warp], [1, 1, 1, 1, 1]);
   assert.equal(formatValue('level', 80), '0 dB');
   assert.equal(formatValue('feedback', 47), '35%');
   assert.equal(formatValue('pan', 50), 'Center');
@@ -162,6 +167,63 @@ function storage(t, value) {
   Object.defineProperty(globalThis, 'localStorage', {configurable: true, value});
   t.after(() => previous ? Object.defineProperty(globalThis, 'localStorage', previous) : delete globalThis.localStorage);
 }
+
+test('new effects stay neutral in existing Song mixes and preserve custom Cloud assignments', t => {
+  const project = song();
+  const knobs = ['cloudSize', 'cloudDensity', 'cloud'];
+  const trims = {cloudSize: 61, cloudDensity: 72, cloudSpray: 46, resonatorRoot: 35, resonatorChord: 72};
+  const prior = {tracks: [{id: 'id0', knobs, params: trims}]};
+  let data = JSON.stringify(prior);
+  storage(t, {getItem: () => data, setItem: (key, value) => { data = value; }});
+  const set = loadSet(project);
+  const [track] = set.tracks, [group] = set.groups;
+  assert.deepEqual(track.knobs, knobs);
+  assert.deepEqual(track.params, {...set.tracks[1].params, ...trims});
+  assert.ok(bindKnob(group, 1, 'spectre'));
+  assert.ok(bindKnob(group, 2, 'warp'));
+  Object.assign(track.params, {spectre: 58, morph: 68, gong: 12});
+  Object.assign(group.params, {warp: 68, rift: 91, morph: 40});
+  assert.equal(dspParams(track.params).fx.spectre, .58);
+  assert.equal(dspParams(group.params).fx.warp, .68);
+  saveSet(project, set);
+  assert.deepEqual(loadSet(project), set);
+  resetChannel(track);
+  resetChannel(group);
+  assert.deepEqual(track.params, set.tracks[1].params);
+  assert.deepEqual(group.params, set.groups[1].params);
+  assert.deepEqual(group.knobs, ['filter', 'spectre', 'warp']);
+});
+
+test('old Cloud blends survive unrelated Song edits, including groups, until reset', t => {
+  const project = song(), old = createSet(project);
+  old.tracks[0].params.cloud = 55;
+  old.groups[0].params.cloud = 49;
+  let data = JSON.stringify(old);
+  storage(t, {getItem: () => data, setItem: (key, value) => { data = value; }});
+  const set = loadSet(project);
+  assert.equal(set.tracks[0].params.cloudLegacy, true);
+  assert.equal(set.groups[0].params.cloudLegacy, true);
+  assert.equal(set.tracks[1].params.cloudLegacy, undefined);
+  set.tracks[1].params.cloud = 35;
+  saveSet(project, set);
+  assert.deepEqual(loadSet(project), set);
+  resetChannel(set.tracks[0]);
+  assert.equal(set.tracks[0].params.cloudLegacy, undefined);
+});
+
+test('old Scene blends and new Cloud gestures can share a saved bank', t => {
+  const project = song(), session = new Session(120, {automatic: true});
+  session.controls[3].cloud = 42;
+  let data = JSON.stringify({revision: 1, controls: session.controls, quantum: 1, monitor: .7});
+  storage(t, {getItem: () => data, setItem: (key, value) => { data = value; }});
+  session.controls = loadSettings(project, true).controls;
+  assert.equal(session.controls[3].cloudLegacy, true);
+  session.controls[0].cloud = 56;
+  saveSettings(project, session, .7);
+  assert.deepEqual(loadSettings(project, true).controls, session.controls);
+  session.resetEffects(3);
+  assert.equal(session.controls[3].cloudLegacy, undefined);
+});
 
 test('local settings follow track IDs across revisions, preserving overrides but never solo', t => {
   const values = new Map();

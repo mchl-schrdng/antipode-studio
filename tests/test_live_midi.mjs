@@ -2,11 +2,11 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {LaunchControl, checkMapping} from '../web/live/midi.mjs';
 
-function surface(platform, navigation) {
+function surface(platform, navigation, cloudFocus) {
   const events = [], statuses = [], reports = [];
   const controls = Array.from({length:8}, () => ({level:80, filter:80, space:80, gesture:80}));
   const midi = new LaunchControl({
-    navigation,
+    navigation, cloudFocus,
     read: (i,key) => controls[i][key],
     action(...args) {
       events.push(args);
@@ -32,7 +32,7 @@ test('mode 16 accepts only complete CC 5 to 52 on the sixteenth channel', () => 
   assert.deepEqual(statuses, []);
 });
 
-test('multitrack shortcuts fire only on press and stay out of silent calibration', () => {
+test('all shortcuts stay silent during calibration and Momentary ignores releases', () => {
   const commands = [];
   const {midi, send, reports, events} = surface(undefined, (...args) => commands.push(args));
   const buttons = [106, 107, 103, 102, 65];
@@ -40,7 +40,6 @@ test('multitrack shortcuts fire only on press and stay out of silent calibration
   for (const cc of buttons) send(cc, 127, 0);
   assert.deepEqual(reports, []);
   midi.monitor = false;
-  midi.toggle = true;
   for (const cc of [53, 63, 66, 104, 116, 118]) send(cc, 127, 0);
   midi.feed([0xbe, 107, 127]);
   midi.feed([0xbf, 65, 128]);
@@ -84,6 +83,27 @@ test('mapping check identifies jumps, wrong channels, misrouting and decoder err
     return feed.call(this,[status,cc,value]);
   });
   assert.deepEqual(checkMapping(), {checked:48, passed:44, failed:[6,13,39,50]});
+});
+
+test('the first fader message after a mix recall must pick up the new level before writing', () => {
+  const writes = [];
+  let target = 0, reset = false;
+  const midi = new LaunchControl({
+    read:() => target,
+    beforeInput() {
+      if (!reset) return;
+      reset = false;
+      target = 80;
+      midi.rearm();
+    },
+    action:(...args) => writes.push(args),
+  });
+  midi.feed([191,5,0]);
+  reset = true;
+  midi.feed([191,5,5]);
+  assert.deepEqual(writes,[['input',0,'level',0]]);
+  midi.feed([191,5,102]);
+  assert.deepEqual(writes.at(-1),['input',0,'level',80]);
 });
 
 test('32 absolute controls map left to right with the full range', () => {
@@ -147,14 +167,38 @@ test('all buttons fire once per rising edge and never from duplicate values', ()
   assert.deepEqual(events.slice(16), [['transport'],['transport']]);
 });
 
-test('optional toggle mode acts on both transitions after the first press', () => {
-  const {midi, send, events} = surface();
+test('Toggle accepts an initial zero on latched buttons and ignores duplicate states', () => {
+  const commands = [];
+  const {midi, send, events} = surface(undefined, (...args) => commands.push(args));
   midi.toggle = true;
-  send(37, 0, 127, 127, 0, 0, 127);
-  assert.deepEqual(events, Array(3).fill(['mute',0]));
+  for (const cc of [37, 48, 50, 65]) send(cc, 0, 0, 127, 127, 0);
+  assert.deepEqual(events, [
+    ...Array(3).fill(['mute',0]), ...Array(3).fill(['scene',3]), ...Array(3).fill(['transport']),
+  ]);
+  assert.deepEqual(commands, Array(3).fill(['focus']));
   midi.toggle = false;
   send(37, 0);
-  assert.equal(events.length, 3);
+  send(65, 0);
+  assert.equal(events.length, 9);
+  assert.equal(commands.length, 3);
+});
+
+test('mixed mode treats the upper row as momentary in Song without changing latched pads', () => {
+  const {midi,send,events} = surface();
+  midi.buttonMode = 'mixed';
+  send(37,0,127,0);
+  send(44,0,127,0);
+  send(45,0,127);
+  send(52,0,127);
+  assert.deepEqual(events,[['mute',0],['mute',7],['scene',0],['scene',0],['panic'],['panic']]);
+});
+
+test('Track and Page always act on press even in Toggle mode', () => {
+  const commands = [];
+  const {midi, send} = surface(undefined, (...args) => commands.push(args));
+  midi.toggle = true;
+  for (const cc of [106, 107, 103, 102]) send(cc, 0, 127, 127, 64, 0);
+  assert.deepEqual(commands, [['bank',-1], ['bank',1], ['track',-1], ['track',1]]);
 });
 
 test('silent calibration reports per-CC limits and re-arms without acting on the mix', () => {
@@ -258,7 +302,7 @@ test('only one tab owns the control surface until released', async () => {
   assert.equal(claimed, false);
 });
 
-function nativeSurface(respond, navigation) {
+function nativeSurface(respond, navigation, devices = [{id:'a',name:'LCXL3 MIDI'}], cloudFocus) {
   const calls = [];
   const fetch = async (path, options) => {
     assert.equal(path, '/api/live/midi');
@@ -266,12 +310,12 @@ function nativeSurface(respond, navigation) {
     const data = JSON.parse(options.body);
     calls.push(data);
     let result;
-    if (data.action === 'scan') result = {devices:[{id:'a',name:'LCXL3 MIDI'}]};
+    if (data.action === 'scan') result = {devices};
     else if (data.action === 'disconnect') result = {ok:true};
     else result = await respond(data);
     return {ok:!result.error, json:async () => result};
   };
-  return {...surface({fetch, navigator:{requestMIDIAccess:assert.fail}}, navigation), calls};
+  return {...surface({fetch, navigator:{requestMIDIAccess:assert.fail}}, navigation, cloudFocus), calls};
 }
 
 function deferred() {
@@ -281,6 +325,87 @@ function deferred() {
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('DAW discovery requires opt-in and its momentary buttons override only the active link', async () => {
+  const main = {id:'a',name:'LCXL3 MIDI'};
+  const daw = {id:'d',name:'LCXL3 DAW Out',daw:true};
+  const commands = [];
+  const {promise,resolve} = deferred();
+  const {midi,calls,events,statuses,send} = nativeSurface(
+    ({action}) => action === 'connect' ? {token:'mode'} : promise,
+    (...args) => commands.push(args),[daw,main]);
+  midi.buttonMode = 'mixed';
+  assert.deepEqual(await midi.scan(),[main]);
+  await assert.rejects(midi.connect('d'),/select/);
+  assert.deepEqual(await midi.scan('mac',{daw:true}),[main,daw]);
+  assert.deepEqual(calls,[{action:'scan'},{action:'scan',daw:true}]);
+  await midi.connect('d');
+  assert.equal(statuses.at(-1).daw,true);
+  assert.equal(midi.buttonMode,'press');
+  for (const cc of [37,45,50,65,107]) send(cc,127,0);
+  assert.deepEqual(events,[['mute',0],['scene',0],['transport']]);
+  assert.deepEqual(commands,[['focus'],['bank',1]]);
+  resolve({error:'Disconnected'});
+  await tick();
+  assert.equal(midi.connected,false);
+  assert.equal(midi.buttonMode,'mixed');
+  assert.equal(statuses.at(-1).daw,false);
+  assert.deepEqual(calls.at(-1),{action:'disconnect',token:'mode'});
+});
+
+test('DAW polls follow Cloud Focus changes without sending extra commands', async () => {
+  const daw = {id:'d',name:'LCXL3 DAW Out',daw:true};
+  const {promise,resolve} = deferred();
+  let focused = true;
+  const {midi,calls} = nativeSurface(({action}) => {
+    if (action === 'connect') return {token:'mode',cloudLed:true};
+    if (!focused) return promise;
+    focused = false;
+    return {events:[]};
+  }, undefined, [daw], () => focused);
+  await midi.scan('mac',{daw:true});
+  await midi.connect('d');
+  await tick();
+  await midi.disconnect();
+  resolve({events:[]});
+  assert.deepEqual(calls, [
+    {action:'scan',daw:true},
+    {action:'connect',id:'d',navigation:true,daw:true},
+    {action:'poll',token:'mode',cloudFocus:true},
+    {action:'poll',token:'mode',cloudFocus:false},
+    {action:'disconnect',token:'mode'},
+  ]);
+});
+
+test('Cloud Focus requires a DAW port, explicit bridge support and a callback', async () => {
+  const daw = {id:'d',name:'LCXL3 DAW Out',daw:true};
+  const main = {id:'a',name:'LCXL3 MIDI'};
+  const focused = () => true;
+  for (const [device,cloudLed,cloudFocus] of [
+    [main,true,focused], [daw,undefined,focused], [daw,false,focused], [daw,1,focused], [daw,true,undefined],
+  ]) {
+    const {promise,resolve} = deferred();
+    const {midi,calls} = nativeSurface(
+      ({action}) => action === 'connect' ? {token:'mode',cloudLed} : promise,
+      undefined, [device], cloudFocus);
+    await midi.scan('mac',{daw:true});
+    await midi.connect(device.id);
+    assert.deepEqual(calls.at(-1), {action:'poll',token:'mode'});
+    await midi.disconnect();
+    resolve({events:[]});
+  }
+});
+
+test('an unsuccessful DAW connection preserves the previous button mode', async () => {
+  const {midi,calls} = nativeSurface(() => ({error:'Busy'}),undefined,
+    [{id:'d',name:'LCXL3 DAW Out',daw:true}]);
+  midi.buttonMode = 'toggle';
+  await midi.scan('mac',{daw:true});
+  await assert.rejects(midi.connect('d'),/Busy/);
+  assert.equal(midi.toggle,true);
+  assert.equal(midi.connected,false);
+  assert.deepEqual(calls.at(-1),{action:'connect',id:'d',navigation:true,daw:true});
+});
 
 test('native connection opts into navigation only with a multitrack handler', async () => {
   const commands = [];

@@ -37,6 +37,58 @@ test('A pending request can be cancelled, replaced, and committed once', () => {
   assert.equal(s.pending,null);
 });
 
+test('the original mix lands on the queued beat, even when relaunching the current scene', () => {
+  for (const automatic of [true,false]) {
+    const s = new Session(120,{automatic});
+    s.quantum = 2;
+    s.navigate('select',3);
+    s.controls[2].mute = true;
+    Object.assign(s.controls[6],{level:0,freeze:100,filter:0,gesture:99});
+    const outgoing = s.controls;
+    s.start(1);
+    s.request(2,2);
+    assert.ok(s.request(2,2.2,true));
+    assert.equal(s.pending.at,5);
+    assert.deepEqual(s.pending.controls,defaults(automatic));
+    outgoing[0].level = 15;
+    assert.equal(s.advance(4.99),false);
+    assert.equal(s.controls,outgoing);
+    assert.equal(s.advance(5),true);
+    assert.deepEqual(s.controls,defaults(automatic));
+    assert.equal(s.index,3);
+    assert.equal(s.focus,true);
+    assert.equal(s.startTime,1);
+    s.controls[4].mute = true;
+    s.request(2,5.5,true);
+    assert.equal(s.pending.at,9);
+    assert.ok(s.advance(9));
+    assert.equal(s.controls[4].mute,false);
+  }
+});
+
+test('cancel, replace, stop and the transition lock never leak a pending reset', () => {
+  const s = new Session(120);
+  s.controls[3].mute = true;
+  s.start(0);
+  s.request(2,.1,true);
+  s.request(2,.5);
+  assert.equal(s.pending,null);
+  s.request(2,.7,true);
+  s.request(3,1);
+  assert.equal(s.request(3,1.95,true),false);
+  assert.equal(s.advance(2),true);
+  assert.equal(s.controls[3].mute,true);
+  s.request(2,2.2,true);
+  s.stop(true);
+  assert.equal(s.request(2,3,true),false);
+  assert.equal(s.advance(4),false);
+  assert.equal(s.controls[3].mute,true);
+  s.stop();
+  assert.equal(s.request(1,4,true),true);
+  assert.deepEqual(s.controls, defaults());
+  assert.equal(s.scene,1);
+});
+
 test('After the scheduling boundary, target the next complete interval', () => {
   const s = new Session(120);
   s.quantum = 4;

@@ -1,21 +1,10 @@
-import {cutoffHz, format, gainDb, loadSettings} from './session.mjs';
+import {
+  assignableEffects, cloudVersion, cutoffHz, effects, format, gainDb, initialParams as initial, loadSettings, restoreCloud,
+} from './session.mjs';
 
-// Focus follows the three physical rows. The faders always control level.
-export const effects = [
-  ['filter', 'Filter', 100], ['highpass', 'Low cut'], ['q', 'Resonance'],
-  ['eqLow', 'Lows', 50], ['eqMid', 'Mids', 50], ['eqHigh', 'Highs', 50],
-  ['pan', 'Pan', 50], ['pitch', 'Pitch', 50],
+export {assignableEffects, effects};
 
-  ['space', 'Space'], ['dub', 'Dub'], ['delay', 'Delay'], ['delayBeats', 'Division', 40],
-  ['feedback', 'Feedback', 47], ['phaser', 'Phaser'], ['flanger', 'Flanger'], ['grain', 'Sweep'],
-
-  ['freeze', 'Freeze'], ['resonator', 'Resonator'], ['resonatorRoot', 'Root', 18],
-  ['resonatorChord', 'Chord'], ['cloud', 'Cloud'], ['cloudSize', 'Size', 26],
-  ['cloudDensity', 'Density', 39], ['cloudSpray', 'Spread', 35],
-].map(([key, label, initial = 0]) => ({key, label, initial}));
-
-const initial = {level: 80, ...Object.fromEntries(effects.map(e => [e.key, e.initial]))};
-const assignable = key => effects.some(e => e.key === key);
+const assignable = key => assignableEffects.some(e => e.key === key);
 const storageKey = project => 'antipode.live.set.v1.' + project.id;
 // Version 1 plans stored the placeholder as a name. Keep those slots
 // available to Group by name without changing custom group labels.
@@ -53,12 +42,18 @@ export function bindKnob({knobs}, row, key) {
 
 export function resetChannel(channel, muted = false) {
   Object.assign(channel.params, initial);
+  delete channel.params.cloudLegacy;
   channel.mute = muted;
   channel.solo = false;
 }
 
-export function audible({tracks, groups}, channel) {
-  if (channel.mute || groups[channel.group]?.mute) return false;
+export function audible(set, channel) {
+  return !set.groups[channel.group]?.mute && stripEnabled(set, channel);
+}
+
+// Mute a group at its output. Its pre-fader Morph tap still needs the members.
+export function stripEnabled({tracks, groups}, channel) {
+  if (channel.mute) return false;
   // Only an occupied bus can isolate a mix. A soloed track needs its bus open too.
   const selected = track => track.solo || !!groups[track.group]?.solo;
   if (!tracks.some(selected)) return true;
@@ -87,6 +82,7 @@ export function restoreSet(project, saved) {
         const value = source.params?.[key];
         if (Number.isInteger(value) && value >= 0 && value <= 100) channel.params[key] = value;
       }
+      restoreCloud(channel.params, source.params, saved.cloudVersion);
     }
   }
   return set;
@@ -113,7 +109,7 @@ export function saveSet(project, set) {
   }));
   const groups = set.groups.map(({id, name, knobs, params, mute}) => ({id, name, knobs, params, mute}));
   try {
-    localStorage.setItem(storageKey(project), JSON.stringify({id: project.id, tracks, groups, monitor: set.monitor}));
+    localStorage.setItem(storageKey(project), JSON.stringify({id: project.id, tracks, groups, monitor: set.monitor, cloudVersion}));
     return true;
   } catch { return false; }
 }
@@ -145,8 +141,10 @@ export function dspParams(p) {
       phaser: p.phaser / 100, flanger: p.flanger / 100, freeze: p.freeze / 100,
       resonator: p.resonator / 100, resonatorRoot: choice(roots, p.resonatorRoot),
       resonatorChord: choice(chords, p.resonatorChord)[0],
+      morph: p.morph / 100, rift: p.rift / 100, gong: p.gong / 100,
       cloud: p.cloud / 100, cloudSize: grainMs(p.cloudSize) / 1000,
       cloudDensity: density(p.cloudDensity), cloudSpray: p.cloudSpray / 100,
+      spectre: p.spectre / 100, warp: p.warp / 100,
     },
   };
 }
